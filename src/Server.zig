@@ -182,16 +182,18 @@ const Request = struct {
     answered: bool = false,
 
     fn open(r: *Request, id: []const u8) !?Session {
-        return Session.open(r.server.io, r.server.session_dir, r.server.gpa, id, r.server.cwd) catch |err| switch (err) {
-            error.InvalidSessionId => {
-                try r.reply(.text, "bad session id\n", .bad_request);
-                return null;
-            },
-            error.SessionNotFound => {
-                try r.noSession();
-                return null;
-            },
-            else => return err,
+        return Session.open(r.server.io, r.server.session_dir, r.server.gpa, id, r.server.cwd) catch |err| {
+            try r.replyNoSession(err);
+            return null;
+        };
+    }
+
+    /// Answers a session id that names no session, or hands back any other error.
+    fn replyNoSession(r: *Request, err: anyerror) !void {
+        return switch (err) {
+            error.InvalidSessionId => try r.reply(.text, "bad session id\n", .bad_request),
+            error.SessionNotFound => try r.reply(.text, "no such session\n", .not_found),
+            else => err,
         };
     }
 
@@ -199,10 +201,6 @@ const Request = struct {
         if (try registry.claim(id)) return true;
         try r.reply(.text, "the session is busy\n", .conflict);
         return false;
-    }
-
-    fn noSession(r: *Request) !void {
-        return try r.reply(.text, "no such session\n", .not_found);
     }
 
     fn reply(r: *Request, content_type: ContentType, body: []const u8, status: std.http.Status) !void {
@@ -261,11 +259,7 @@ fn deleteSession(r: *Request, registry: *Registry, id: []const u8) !void {
     if (!try r.claim(registry, id)) return;
     defer registry.release(id);
 
-    Session.delete(r.server.io, r.server.session_dir, id) catch |err| switch (err) {
-        error.InvalidSessionId => return r.reply(.text, "bad session id\n", .bad_request),
-        error.SessionNotFound => return r.noSession(),
-        else => return err,
-    };
+    Session.delete(r.server.io, r.server.session_dir, id) catch |err| return try r.replyNoSession(err);
     return r.reply(.text, "", .ok);
 }
 
@@ -317,38 +311,30 @@ const Opened = struct {
 fn openSession(r: *Request, id: []const u8) !void {
     const gpa = r.server.gpa;
 
+    var session = (try r.open(id)) orelse return;
+    defer session.deinit();
+
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
-    const opened = r.server.writeSession(gpa, id, &body.writer) catch |err| switch (err) {
-        error.InvalidSessionId => return r.reply(.text, "bad session id\n", .bad_request),
-        else => return err,
-    };
-    if (!opened) return r.noSession();
+    try r.server.writeSession(gpa, &session, &body.writer);
     return r.reply(.json, body.written(), .ok);
 }
 
 fn writeSession(
     server: *const Server,
     gpa: std.mem.Allocator,
-    id: []const u8,
+    session: *Session,
     out: *std.Io.Writer,
-) !bool {
-    var session = Session.open(server.io, server.session_dir, gpa, id, server.cwd) catch |err| switch (err) {
-        error.SessionNotFound => return false,
-        else => return err,
-    };
-    defer session.deinit();
-
+) !void {
     var header: std.Io.Writer.Allocating = .init(gpa);
     defer header.deinit();
-    try server.writeHeader(&session, &header.writer);
+    try server.writeHeader(session, &header.writer);
 
     var blocks: std.Io.Writer.Allocating = .init(gpa);
     defer blocks.deinit();
-    try html.conversation(gpa, &session, server.options.config.stored.web_blocks, &blocks.writer);
+    try html.conversation(gpa, session, server.options.config.stored.web_blocks, &blocks.writer);
 
     try writeOpened(out, header.written(), blocks.written());
-    return true;
 }
 
 fn writeOpened(out: *std.Io.Writer, header: []const u8, blocks: []const u8) !void {
