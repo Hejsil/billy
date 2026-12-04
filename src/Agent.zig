@@ -715,7 +715,7 @@ fn refreshLead(
         agent.instructions,
     );
     defer agent.gpa.free(prompt_text);
-    if (prompt_text.len > 0) try session.setSystemPrompt(prompt_text);
+    try session.setSystemPrompt(prompt_text);
     try session.setTools(definitions);
     try session.save();
 }
