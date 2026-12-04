@@ -521,14 +521,13 @@ fn createSession(r: *Request, registry: *Registry) !void {
     const gpa = r.server.gpa;
     const parsed = (try readPrompt(r)) orelse return;
     defer parsed.deinit();
+    if (parsed.value.text.len == 0)
+        return r.reply(.text, "the prompt is empty\n", .bad_request);
 
     var session = try Session.open(r.server.io, r.server.session_dir, gpa, null, r.server.cwd);
     defer session.deinit();
     if (!try r.claim(registry, session.id())) return;
     defer registry.release(session.id());
-
-    if (parsed.value.text.len == 0)
-        return r.reply(.text, "the prompt is empty\n", .bad_request);
 
     try serveTurn(r, &session, parsed.value.text, .announce);
 }
