@@ -463,8 +463,6 @@ test "a bash command that outlives the timeout is killed and reported" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
 
-    var log: std.Io.Writer.Allocating = .init(gpa);
-    defer log.deinit();
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
 
@@ -623,8 +621,6 @@ test "the tools work in the directory they are given, wherever billy runs" {
     var work = try tmp.dir.openDir(io, "project", .{});
     defer work.close(io);
 
-    var log: std.Io.Writer.Allocating = .init(gpa);
-    defer log.deinit();
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
     var tools = Tools.init(io, work, gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
@@ -637,7 +633,6 @@ test "the tools work in the directory they are given, wherever billy runs" {
     const written = try tmp.dir.readFileAlloc(io, "project/note.txt", arena, .limited(64));
     try std.testing.expectEqualStrings("hi", written);
 
-    log.clearRetainingCapacity();
     var result: std.Io.Writer.Allocating = .init(gpa);
     defer result.deinit();
     _ = try runCall(arena, &tools, .{ .id = "2", .function = .{
