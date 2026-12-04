@@ -421,7 +421,8 @@ fn cwdNotice(emitter: *Emitter, buffer: []u8, path: []const u8, err: anyerror) !
 
 fn refresh(agent: *Agent, session: *Session) void {
     agent.refreshLead(agent.tools.definitions(), session) catch |err|
-        std.log.warn("could not refresh the prompt and tools: {t}", .{err});
+        return std.log.warn("could not refresh the prompt and tools: {t}", .{err});
+    session.save() catch |err| std.log.warn("could not save the refreshed prompt and tools: {t}", .{err});
 }
 
 /// Asks `session` one thing and shows how the answer is reached: the prompt, the tool calls it
@@ -572,7 +573,6 @@ fn turn(agent: *Agent, emitter: *Emitter, session: *Session, client: *llm.Client
                 retries -= 1;
                 continue;
             };
-            agent.refresh(session);
         }
 
         var stream = try client.complete(
@@ -717,7 +717,6 @@ fn refreshLead(
     defer agent.gpa.free(prompt_text);
     try session.setSystemPrompt(prompt_text);
     try session.setTools(definitions);
-    try session.save();
 }
 
 const title_prompt =
@@ -777,6 +776,8 @@ fn summarize(agent: *Agent, emitter: *Emitter, session: *Session, client: *llm.C
     defer agent.gpa.free(summary);
 
     session.context_tokens = 0;
+    agent.refreshLead(agent.tools.definitions(), session) catch |err|
+        std.log.warn("could not refresh the prompt and tools: {t}", .{err});
     try session.appendCompaction(compact_prompt, summary);
     try emitter.show(.{ .compacted = .{ .prompt = compact_prompt, .summary = summary } });
 }
@@ -1410,6 +1411,7 @@ test "refreshLead replaces the prompt, the project instructions and the tools" {
     defer agent.deinit();
 
     try agent.refreshLead(&new_tools, &session);
+    try session.save();
 
     const prompt_text = session.systemPrompt().?;
     try std.testing.expect(std.mem.find(u8, prompt_text, base_prompt) != null);
