@@ -6,10 +6,10 @@ const reply = @import("reply.zig");
 const SearchResult = @import("../Search/Result.zig");
 
 /// A Brave search reply as the numbered list the model reads.
-pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, _: usize) ![]const u8 {
+pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, max_results: usize) ![]const u8 {
     const parsed = try reply.parse("brave", Response, gpa, bytes);
     defer parsed.deinit();
-    return SearchResult.renderMapped(gpa, parsed.value.web.results, "description");
+    return SearchResult.renderMapped(gpa, parsed.value.web.results, "description", max_results);
 }
 
 const Response = struct {

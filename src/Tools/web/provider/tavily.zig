@@ -14,10 +14,10 @@ pub fn searchBody(gpa: std.mem.Allocator, query: []const u8, max_results: usize)
 }
 
 /// A Tavily search reply as the numbered list the model reads.
-pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, _: usize) ![]const u8 {
+pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, max_results: usize) ![]const u8 {
     const parsed = try reply.parse("tavily", Response, gpa, bytes);
     defer parsed.deinit();
-    return SearchResult.renderMapped(gpa, parsed.value.results, "content");
+    return SearchResult.renderMapped(gpa, parsed.value.results, "content", max_results);
 }
 
 /// The body a Tavily extraction is posted with.

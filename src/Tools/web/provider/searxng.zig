@@ -9,9 +9,7 @@ const SearchResult = @import("../Search/Result.zig");
 pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, max_results: usize) ![]const u8 {
     const parsed = try reply.parse("searxng", Response, gpa, bytes);
     defer parsed.deinit();
-
-    const capped = parsed.value.results[0..@min(parsed.value.results.len, max_results)];
-    return SearchResult.renderMapped(gpa, capped, "content");
+    return SearchResult.renderMapped(gpa, parsed.value.results, "content", max_results);
 }
 
 const Response = struct {

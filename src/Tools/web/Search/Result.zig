@@ -175,7 +175,14 @@ test "text that is not a list of results reads back as none" {
 
 /// A backend's results as the text the model reads, where `snippet` names the field that backend
 /// puts its text in, owned by `gpa`.
-pub fn renderMapped(gpa: std.mem.Allocator, backend_results: anytype, comptime snippet: []const u8) ![]const u8 {
+/// At most `max_results` of them: a backend that takes no count can answer with more than asked.
+pub fn renderMapped(
+    gpa: std.mem.Allocator,
+    all_results: anytype,
+    comptime snippet: []const u8,
+    max_results: usize,
+) ![]const u8 {
+    const backend_results = all_results[0..@min(all_results.len, max_results)];
     const list = try gpa.alloc(Result, backend_results.len);
     defer gpa.free(list);
     for (backend_results, list) |result, *one| {
