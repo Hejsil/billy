@@ -22,6 +22,7 @@ fn run(
     const tree = doc.tree(session);
     const tags = tree.tokens.items(.tag);
     const self_name = selfTypeName(tree, tags) orelse return null;
+    const methods = try methodsOf(arena, tree, tags, self_name);
 
     // The problems are taken from the session's own arena, which frees them once this rule has had
     // its say, so the list needs no cleanup of its own.
@@ -39,7 +40,7 @@ fn run(
             else => continue,
         }
         const name = tree.tokenSlice(i);
-        if (!isMethod(tree, tags, name, self_name)) continue;
+        if (!(methods.get(name) orelse false)) continue;
 
         // `name(receiver, ...)` is reported at the name; `Receiver.name(...)` at the receiver.
         if (tags[i - 1] != .period) {
@@ -87,15 +88,23 @@ fn selfTypeName(tree: Ast, tags: []const std.zig.Token.Tag) ?[]const u8 {
     return null;
 }
 
-fn isMethod(tree: Ast, tags: []const std.zig.Token.Tag, name: []const u8, self_name: []const u8) bool {
+/// Every function the file declares, by name, and whether the first of that name takes the
+/// file's own type first: read once, rather than looked for at every call.
+fn methodsOf(
+    arena: std.mem.Allocator,
+    tree: Ast,
+    tags: []const std.zig.Token.Tag,
+    self_name: []const u8,
+) !std.StringHashMapUnmanaged(bool) {
+    // zlinter-disable-next-line require_errdefer_dealloc - the session's arena owns it
+    var methods: std.StringHashMapUnmanaged(bool) = .empty;
     var i: Ast.TokenIndex = 0;
     while (i + 3 < tags.len) : (i += 1) {
-        if (tags[i] != .keyword_fn or tags[i + 1] != .identifier) continue;
-        if (!std.mem.eql(u8, tree.tokenSlice(i + 1), name)) continue;
-        if (tags[i + 2] != .l_paren) continue;
-        return firstParameterIs(tree, tags, i + 3, self_name);
+        if (tags[i] != .keyword_fn or tags[i + 1] != .identifier or tags[i + 2] != .l_paren) continue;
+        const entry = try methods.getOrPut(arena, tree.tokenSlice(i + 1));
+        if (!entry.found_existing) entry.value_ptr.* = firstParameterIs(tree, tags, i + 3, self_name);
     }
-    return false;
+    return methods;
 }
 
 fn firstParameterIs(tree: Ast, tags: []const std.zig.Token.Tag, open: Ast.TokenIndex, self_name: []const u8) bool {
