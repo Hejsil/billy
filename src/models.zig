@@ -80,18 +80,8 @@ pub const Catalog = struct {
     /// The provider called `name`, which is the spelling models.dev lists it under.
     pub fn find(catalog: *const Catalog, name: []const u8) ?*const Provider {
         // Providers are in name order, so a lookup is a short walk of the block rather than all of it.
-        var low: usize = 0;
-        var high: usize = catalog.providers.items.len;
-        while (low < high) {
-            const at = low + (high - low) / 2;
-            const provider = &catalog.providers.items[at];
-            switch (std.mem.order(u8, catalog.pool.get(provider.name) orelse "", name)) {
-                .lt => low = at + 1,
-                .gt => high = at,
-                .eq => return provider,
-            }
-        }
-        return null;
+        const at = std.sort.binarySearch(Provider, catalog.providers.items, Key{ .pool = &catalog.pool, .text = name }, Key.orderName) orelse return null;
+        return &catalog.providers.items[at];
     }
 
     pub fn baseUrl(catalog: *const Catalog, provider: *const Provider) ?[]const u8 {
@@ -114,10 +104,9 @@ pub const Catalog = struct {
     }
 
     fn modelOf(catalog: *const Catalog, provider: *const Provider, id: []const u8) ?*const Model {
-        for (provider.offered(catalog.models.items)) |*entry| {
-            if (std.mem.eql(u8, catalog.pool.get(entry.id) orelse "", id)) return entry;
-        }
-        return null;
+        const offered = provider.offered(catalog.models.items);
+        const at = std.sort.binarySearch(Model, offered, Key{ .pool = &catalog.pool, .text = id }, Key.orderId) orelse return null;
+        return &offered[at];
     }
 
     /// Whether what the file said adds up: every index names a string, and every range has models.
@@ -331,6 +320,19 @@ fn intern(
     try seen.put(value, index);
     return index;
 }
+
+const Key = struct {
+    pool: *const Pool,
+    text: []const u8,
+
+    fn orderName(key: Key, provider: Provider) std.math.Order {
+        return std.mem.order(u8, key.text, key.pool.get(provider.name) orelse "");
+    }
+
+    fn orderId(key: Key, model: Model) std.math.Order {
+        return std.mem.order(u8, key.text, key.pool.get(model.id) orelse "");
+    }
+};
 
 fn lessByName(pool: *const Pool, a: Provider, b: Provider) bool {
     return std.mem.order(u8, pool.get(a.name) orelse "", pool.get(b.name) orelse "") == .lt;
