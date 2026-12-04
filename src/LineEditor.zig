@@ -326,17 +326,9 @@ fn redraw(
         }
     }
 
+    // The prompt is the last thing on the screen, so clearing to its end takes back every old row.
     try moveUp(ed.out, ed.last_cursor_row);
-    if (ed.last_rows == 0) {
-        try ed.out.writeAll("\x1b[K");
-    } else {
-        var row: usize = 0;
-        while (row < ed.last_rows) : (row += 1) {
-            try ed.out.writeAll("\x1b[K");
-            if (row + 1 < ed.last_rows) try ed.out.writeAll("\r\n");
-        }
-        try moveUp(ed.out, ed.last_rows - 1);
-    }
+    try ed.out.writeAll("\x1b[J");
 
     var row: usize = 0;
     var lines = Lines{ .text = line };
@@ -352,8 +344,6 @@ fn redraw(
             if (pos >= one.end) break;
         }
     }
-
-    try ed.out.writeAll("\x1b[J");
 
     try moveUp(ed.out, rows - 1 - at.index);
     if (cursor_col > 0) try ed.out.print("\x1b[{d}C", .{cursor_col});
@@ -987,10 +977,9 @@ test "redraw folds a line that is wider than the terminal" {
 
     try ed.redraw("> ", 4, "abcdefgh", 8);
     try std.testing.expectEqualStrings(
-        "\r\x1b[K" ++ // nothing painted yet: clear the line the prompt is on
+        "\r\x1b[J" ++ // clear from the line the prompt is on to the end of the screen
             "> abcd" ++
             "\r\n  efgh" ++
-            "\x1b[J" ++ // clear whatever is under the prompt
             "\r\x1b[6C", // the cursor at the end of the second row
         out.written(),
     );
@@ -1000,11 +989,10 @@ test "redraw folds a line that is wider than the terminal" {
     out.clearRetainingCapacity();
     try ed.redraw("> ", 4, "abcdefghi", 9);
     try std.testing.expectEqualStrings(
-        "\x1b[1A\r\x1b[K\r\n\x1b[K\x1b[1A\r" ++
+        "\x1b[1A\r\x1b[J" ++
             "> abcd" ++
             "\r\n  efgh" ++
             "\r\n  i" ++
-            "\x1b[J" ++
             "\r\x1b[3C",
         out.written(),
     );
@@ -1026,9 +1014,8 @@ test "a redraw after a resize erases the rows the new width needs" {
     ed.last_cursor_row = 0;
     try ed.redraw("> ", 76, line, 36);
     try std.testing.expectEqualStrings(
-        "\r\x1b[K\r" ++
+        "\r\x1b[J" ++
             "> abcdefghijklmnopqrstuvwxyz0123456789" ++
-            "\x1b[J" ++
             "\r\x1b[38C",
         out.written(),
     );
@@ -1038,10 +1025,9 @@ test "a redraw after a resize erases the rows the new width needs" {
     ed.width = 20;
     try ed.redraw("> ", 18, line, 36);
     try std.testing.expectEqualStrings(
-        "\x1b[1A\r\x1b[K\r\n\x1b[K\x1b[1A\r" ++ // erase the two reflowed rows
+        "\x1b[1A\r\x1b[J" ++ // up from the cursor's reflowed row, then erase
             "> abcdefghijklmnopqr" ++
             "\r\n  stuvwxyz0123456789" ++
-            "\x1b[J" ++
             "\r\x1b[20C",
         out.written(),
     );
