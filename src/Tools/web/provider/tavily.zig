@@ -21,11 +21,7 @@ pub fn renderSearch(gpa: std.mem.Allocator, bytes: []const u8, max_results: usiz
 }
 
 /// The body a Tavily extraction is posted with.
-pub fn fetchBody(gpa: std.mem.Allocator, url: []const u8) ![]const u8 {
-    return try std.json.Stringify.valueAlloc(gpa, ExtractRequest{
-        .urls = &.{url},
-    }, .{ .emit_null_optional_fields = false });
-}
+pub const fetchBody = reply.urlsBody;
 
 /// A Tavily extraction reply as the url's text.
 pub fn renderFetch(gpa: std.mem.Allocator, bytes: []const u8) ![]const u8 {
@@ -56,10 +52,6 @@ const Result = struct {
     title: []const u8 = "",
     url: []const u8 = "",
     content: []const u8 = "",
-};
-
-const ExtractRequest = struct {
-    urls: []const []const u8,
 };
 
 const ExtractResponse = struct {
