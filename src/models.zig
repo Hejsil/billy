@@ -52,6 +52,11 @@ pub const Provider = extern struct {
     base_url: Pool.Index,
     models_start: u32,
     models_len: u32,
+
+    /// The provider's block of `models`, the list its range was taken in.
+    pub fn offered(provider: Provider, models: []Model) []Model {
+        return models[provider.models_start..][0..provider.models_len];
+    }
 };
 
 /// A model and the window its provider gives it, which is what compaction is measured against.
@@ -109,8 +114,7 @@ pub const Catalog = struct {
     }
 
     fn modelOf(catalog: *const Catalog, provider: *const Provider, id: []const u8) ?*const Model {
-        const offered = catalog.models.items[provider.models_start..][0..provider.models_len];
-        for (offered) |*entry| {
+        for (provider.offered(catalog.models.items)) |*entry| {
             if (std.mem.eql(u8, catalog.pool.get(entry.id) orelse "", id)) return entry;
         }
         return null;
@@ -307,8 +311,7 @@ fn fromSource(build: std.mem.Allocator, source: Source) !Catalog {
 
     // Written in name order, with each provider's models in id order, so a lookup walks one block.
     for (providers.items) |provider| {
-        const offered = models.items[provider.models_start..][0..provider.models_len];
-        std.mem.sort(Model, offered, &pool, lessById);
+        std.mem.sort(Model, provider.offered(models.items), &pool, lessById);
     }
     std.mem.sort(Provider, providers.items, &pool, lessByName);
 

@@ -261,8 +261,7 @@ pub fn showModels(billy: *Billy, out: Terminal.Writer, refresh: bool) !void {
 fn printModels(out: Terminal.Writer, catalog: *const models.Catalog) !void {
     for (catalog.providers.items) |provider| {
         const name = catalog.pool.get(provider.name) orelse "";
-        const offered = catalog.models.items[provider.models_start..][0..provider.models_len];
-        for (offered) |model| {
+        for (provider.offered(catalog.models.items)) |model| {
             try out.print("{s}/{s}\n", .{ name, catalog.pool.get(model.id) orelse "" });
         }
     }
