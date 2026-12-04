@@ -74,9 +74,9 @@ pub fn rows(text: []const u8, width: usize) !usize {
 fn broken(line: []const u8, out: *std.Io.Writer, width: usize) !usize {
     var breaks: usize = 0;
     var rest = line;
-    while (width > 0 and columns(rest) > width) {
+    while (width > 0) {
         // A character wider than the line is a line of its own, so that a break always takes one.
-        var at = breakAt(rest, width);
+        var at = breakAt(rest, width) orelse break;
         if (at == 0) at = if (escaped(rest, 0)) |len| len else charLen(rest);
         try out.writeAll(rest[0..at]);
         try out.writeAll("\n");
@@ -88,8 +88,8 @@ fn broken(line: []const u8, out: *std.Io.Writer, width: usize) !usize {
     return breaks;
 }
 
-/// Where a line is broken: after the last space before `width`, or at the column if no space fits.
-fn breakAt(line: []const u8, width: usize) usize {
+/// Where a line is broken: after the last space before `width`, or at the column; null if it fits.
+fn breakAt(line: []const u8, width: usize) ?usize {
     var i: usize = 0;
     var seen: usize = 0;
     var space: ?usize = null;
@@ -100,12 +100,12 @@ fn breakAt(line: []const u8, width: usize) usize {
         }
         const length = charLen(line[i..]);
         const width_here = charWidth(line[i..]);
-        if (seen + width_here > width) break;
+        if (seen + width_here > width) return space orelse i;
         seen += width_here;
         i += length;
         if (line[i - 1] == ' ' or line[i - 1] == '\t') space = i - 1;
     }
-    return space orelse i;
+    return null;
 }
 
 /// Columns `text` takes on a terminal: none for a control, or a codepoint that only extends
