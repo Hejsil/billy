@@ -354,7 +354,10 @@ const Dirs = struct {
         var config = try xdg.openDirBuilt(io, configPath(arena, environ), "the configuration");
         errdefer config.close(io);
 
-        var sessions = try xdg.openDirBuilt(io, sessionsPath(arena, environ), "sessions");
+        var sessions = data.createDirPathOpen(io, "sessions", .{}) catch |err| {
+            std.log.err("cannot use the sessions directory in billy's files: {t}", .{err});
+            return report.Reported;
+        };
         errdefer sessions.close(io);
 
         return .{
@@ -383,13 +386,6 @@ const Dirs = struct {
     fn configPath(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
         return try xdg.dir(gpa, environ, "XDG_CONFIG_HOME", &.{".config"});
     }
-
-    fn sessionsPath(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
-        const data = try dataPath(gpa, environ);
-        defer gpa.free(data);
-
-        return std.Io.Dir.path.join(gpa, &.{ data, "sessions" });
-    }
 };
 
 test "each directory is the right one under each base" {
@@ -399,7 +395,7 @@ test "each directory is the right one under each base" {
     try environ.put("HOME", "/home/user");
 
     // The rules themselves are `xdg.dir`'s; this only pins which base each of billy's directories
-    // is under, and that the sessions sit inside the data directory rather than beside it.
+    // is under.
     const data = try Dirs.dataPath(gpa, &environ);
     defer gpa.free(data);
     try std.testing.expectEqualStrings("/home/user/.local/share/billy", data);
@@ -411,8 +407,4 @@ test "each directory is the right one under each base" {
     const config = try Dirs.configPath(gpa, &environ);
     defer gpa.free(config);
     try std.testing.expectEqualStrings("/home/user/.config/billy", config);
-
-    const sessions = try Dirs.sessionsPath(gpa, &environ);
-    defer gpa.free(sessions);
-    try std.testing.expectEqualStrings("/home/user/.local/share/billy/sessions", sessions);
 }
