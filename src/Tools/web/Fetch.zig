@@ -26,82 +26,41 @@ pub fn run(fetch: Fetch, tools: Tools, out: *std.Io.Writer) !void {
         .{},
     );
 
-    // The key is read as the call is made, so one stored while billy runs is the one the next fetch
-    // asks with, and a run that never fetches asks for none of them.
-    var backends: [max_backends]web.Backend = undefined;
-    var usable: usize = 0;
-    for (settings.providers) |provider| {
-        if (usable == max_backends) {
-            std.log.warn("fetch: {d} backends named, which is more than billy knows", .{settings.providers.len});
-            break;
-        }
-        backends[usable] = backendFor(tools.settings.keys, provider) catch |err| {
-            std.log.warn("fetch: {t} cannot be asked: {t}, trying the next", .{ provider, err });
-            continue;
-        };
-        usable += 1;
-    }
-    if (usable == 0) return Tools.fail(
+    const backends = web.collect(tools, "fetch", settings.providers, backendFor);
+    if (backends.len == 0) return Tools.fail(
         out,
         "no key is stored for a fetch backend; run `billy login` to store one",
         .{},
     );
-    return fetch.ask(tools, backends[0..usable], out);
+    return try fetch.ask(tools, backends.items(), out);
 }
 
-/// The most backends one call asks, which is as many providers as billy knows.
-const max_backends = @typeInfo(web.Provider).@"enum".field_names.len;
-
 /// The backend `provider` is asked as, or the reason it cannot be asked.
-fn backendFor(keys: *const Credentials, provider: web.Provider) !web.Backend {
+fn backendFor(tools: Tools, provider: web.Provider) !web.Backend {
     const service = provider.service() orelse return .{ .provider = provider };
-    return .{ .provider = provider, .api_key = keys.get(service) orelse return error.MissingApiKey };
+    return .{
+        .provider = provider,
+        .api_key = tools.settings.keys.get(service) orelse return error.MissingApiKey,
+    };
 }
 
 /// Asks each backend in turn until one reads the url.
 fn ask(fetch: Fetch, tools: Tools, backends: []const web.Backend, out: *std.Io.Writer) !void {
-    const now_ms = std.Io.Clock.real.now(tools.http.io).toMilliseconds();
-
-    var failed: ?anyerror = null;
-    // Set when a backend answered but could not read this url, which is not a failure of the
-    // backend: the url is then read directly rather than the call coming back with nothing.
-    var unreadable = false;
-    for (backends) |backend| {
-        if (Health.isSetAside(tools.settings.health, @tagName(backend.provider), now_ms)) continue;
-        const value = fetchBackend(tools, backend, fetch.url) catch |err| {
-            if (err == error.UrlUnreadable) {
-                std.log.warn("fetch: {t} could not read the url, trying the next", .{
-                    backend.provider,
-                });
-                unreadable = true;
-                continue;
-            }
-            Health.recordFailure(tools.settings.health, @tagName(backend.provider), null, now_ms);
-            std.log.warn("fetch: {t} failed: {t}, trying the next", .{
-                backend.provider, err,
-            });
-            failed = err;
-            continue;
-        };
-        switch (value) {
-            .text => |text| {
-                defer tools.gpa.free(text);
-                Health.recordAnswer(tools.settings.health, @tagName(backend.provider));
-                return out.writeAll(text);
-            },
-            .retry_after_ms => |ms| {
-                Health.recordFailure(tools.settings.health, @tagName(backend.provider), ms, now_ms);
-                std.log.warn("fetch: {t} is set aside for {d}ms, trying the next", .{
-                    backend.provider, ms,
-                });
-            },
-        }
+    switch (web.failover(tools, "fetch", backends, fetch, askBackend)) {
+        .text => |text| {
+            defer tools.gpa.free(text);
+            return try out.writeAll(text);
+        },
+        .failed => |err| return try Tools.fail(out, "fetch failed: {t}", .{err}),
+        // A backend answered and could not read this url, so it is read directly: a page billy can
+        // reach itself is still worth having.
+        .unreadable => return try readDirectly(tools, fetch.url, out),
+        .set_aside => return try Tools.fail(out, "every fetch backend is set aside after failing; wait", .{}),
     }
-    if (failed) |err| return Tools.fail(out, "fetch failed: {t}", .{err});
-    // A backend answered and could not read this url, so it is read directly: a page billy can
-    // reach itself is still worth having.
-    if (unreadable) return readDirectly(tools, fetch.url, out);
-    return Tools.fail(out, "every fetch backend is set aside after failing; wait", .{});
+}
+
+fn askBackend(fetch: Fetch, tools: Tools, backend: web.Backend) !web.Answer {
+    return try fetchBackend(tools, backend, fetch.url);
 }
 
 fn readDirectly(tools: Tools, url: []const u8, out: *std.Io.Writer) !void {

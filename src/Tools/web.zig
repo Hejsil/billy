@@ -8,6 +8,7 @@ const Health = @import("../Health.zig");
 const http = @import("../http.zig");
 const searxng = @import("web/provider/searxng.zig");
 const tavily = @import("web/provider/tavily.zig");
+const Tools = @import("../Tools.zig");
 
 pub const Fetch = @import("web/Fetch.zig");
 pub const Search = @import("web/Search.zig");
@@ -165,6 +166,91 @@ comptime {
         if (@backingInt(descriptor.provider) != i)
             @compileError("the provider table must follow the order of Provider");
     }
+}
+
+/// The most backends one call asks, which is as many providers as billy knows.
+pub const max_backends = @typeInfo(Provider).@"enum".field_names.len;
+
+pub const Backends = struct {
+    buffer: [max_backends]Backend = @splat(.{ .provider = .raw }),
+    len: usize = 0,
+    unusable: ?anyerror = null,
+
+    pub fn items(backends: *const Backends) []const Backend {
+        return backends.buffer[0..backends.len];
+    }
+};
+
+/// Keys are read as the call is made, so one stored while billy runs is the one the next call uses.
+pub fn collect(
+    tools: Tools,
+    what: []const u8,
+    providers: []const Provider,
+    comptime backendFor: fn (Tools, Provider) anyerror!Backend,
+) Backends {
+    var backends: Backends = .{};
+    for (providers) |provider| {
+        if (backends.len == max_backends) {
+            std.log.warn("{s}: {d} backends named, which is more than billy knows", .{ what, providers.len });
+            break;
+        }
+        backends.buffer[backends.len] = backendFor(tools, provider) catch |err| {
+            std.log.warn("{s}: {t} cannot be asked: {t}, trying the next", .{ what, provider, err });
+            backends.unusable = err;
+            continue;
+        };
+        backends.len += 1;
+    }
+    return backends;
+}
+
+pub const Outcome = union(enum) {
+    text: []const u8,
+    failed: anyerror,
+    unreadable,
+    set_aside,
+};
+
+/// A backend that could not read the url has not failed, so its health is left alone.
+pub fn failover(
+    tools: Tools,
+    what: []const u8,
+    backends: []const Backend,
+    context: anytype,
+    comptime askOne: fn (@TypeOf(context), Tools, Backend) anyerror!Answer,
+) Outcome {
+    const health = tools.settings.health;
+    const now_ms = std.Io.Clock.real.now(tools.http.io).toMilliseconds();
+    var failed: ?anyerror = null;
+    var unreadable = false;
+    for (backends) |backend| {
+        const name = @tagName(backend.provider);
+        if (Health.isSetAside(health, name, now_ms)) continue;
+        const value = askOne(context, tools, backend) catch |err| {
+            if (err == error.UrlUnreadable) {
+                std.log.warn("{s}: {t} could not read the url, trying the next", .{ what, backend.provider });
+                unreadable = true;
+                continue;
+            }
+            Health.recordFailure(health, name, null, now_ms);
+            std.log.warn("{s}: {t} failed: {t}, trying the next", .{ what, backend.provider, err });
+            failed = err;
+            continue;
+        };
+        switch (value) {
+            .text => |text| {
+                Health.recordAnswer(health, name);
+                return .{ .text = text };
+            },
+            .retry_after_ms => |ms| {
+                Health.recordFailure(health, name, ms, now_ms);
+                std.log.warn("{s}: {t} is set aside for {d}ms, trying the next", .{ what, backend.provider, ms });
+            },
+        }
+    }
+    if (failed) |err| return .{ .failed = err };
+    if (unreadable) return .unreadable;
+    return .set_aside;
 }
 
 /// The address one call goes to: the backend's own when a test names one, or the provider's, and a

@@ -13,9 +13,6 @@ pub const Result = @import("Search/Result.zig");
 
 const Search = @This();
 
-/// The most backends one call asks, which is as many providers as billy knows.
-const max_backends = @typeInfo(web.Provider).@"enum".field_names.len;
-
 query: []const u8,
 
 /// Runs one web search and writes its results as text.
@@ -27,24 +24,8 @@ pub fn run(search: Search, tools: Tools, out: *std.Io.Writer) !void {
         .{},
     );
 
-    // The keys are read as the call is made, so one stored while billy runs is the one the next
-    // search asks with, and a run that never searches asks for none of them.
-    var backends: [max_backends]web.Backend = undefined;
-    var usable: usize = 0;
-    var unusable: ?anyerror = null;
-    for (settings.providers) |provider| {
-        if (usable == max_backends) {
-            std.log.warn("search: {d} backends named, which is more than billy knows", .{settings.providers.len});
-            break;
-        }
-        backends[usable] = backendFor(settings, tools.settings.keys, provider) catch |err| {
-            std.log.warn("search: {t} cannot be asked: {t}, trying the next", .{ provider, err });
-            unusable = err;
-            continue;
-        };
-        usable += 1;
-    }
-    if (usable == 0) return switch (unusable.?) {
+    const backends = web.collect(tools, "search", settings.providers, backendFor);
+    if (backends.len == 0) return switch (backends.unusable.?) {
         error.MissingApiKey => Tools.fail(
             out,
             "no key is stored for a search backend; run `billy login` to store one",
@@ -58,55 +39,41 @@ pub fn run(search: Search, tools: Tools, out: *std.Io.Writer) !void {
         else => |err| Tools.fail(out, "search failed: {t}", .{err}),
     };
 
-    return search.ask(tools, backends[0..usable], out);
+    return try search.ask(tools, backends.items(), out);
 }
 
 /// The backend `provider` is asked as, or the reason it cannot be asked: a key billy does not have,
 /// or a self-hosted backend with no address.
-fn backendFor(settings: web.SearchSettings, keys: *const Credentials, provider: web.Provider) !web.Backend {
-    if (provider.service()) |service|
-        return .{ .provider = provider, .api_key = keys.get(service) orelse return error.MissingApiKey };
+fn backendFor(tools: Tools, provider: web.Provider) !web.Backend {
+    if (provider.service()) |service| return .{
+        .provider = provider,
+        .api_key = tools.settings.keys.get(service) orelse return error.MissingApiKey,
+    };
 
     // A backend billy does not run itself is asked at the address the configuration gives it.
-    const url = settings.searxng.url orelse return error.MissingSearchUrl;
+    const url = tools.settings.search.searxng.url orelse return error.MissingSearchUrl;
     if (url.len == 0) return error.MissingSearchUrl;
     return .{ .provider = provider, .endpoint = url };
 }
 
 /// Asks each backend in turn until one answers.
 fn ask(search: Search, tools: Tools, backends: []const web.Backend, out: *std.Io.Writer) !void {
-    const now_ms = std.Io.Clock.real.now(tools.http.io).toMilliseconds();
-    var failed: ?anyerror = null;
-    for (backends) |backend| {
-        if (Health.isSetAside(tools.settings.health, @tagName(backend.provider), now_ms)) continue;
-        const value = searchBackend(tools, backend, search.query, tools.settings.search.max_results) catch |err| {
-            Health.recordFailure(tools.settings.health, @tagName(backend.provider), null, now_ms);
-            std.log.warn("search: {t} failed: {t}, trying the next", .{
-                backend.provider, err,
-            });
-            failed = err;
-            continue;
-        };
-        switch (value) {
-            .text => |text| {
-                defer tools.gpa.free(text);
-                Health.recordAnswer(tools.settings.health, @tagName(backend.provider));
-                return out.writeAll(text);
-            },
-            .retry_after_ms => |ms| {
-                Health.recordFailure(tools.settings.health, @tagName(backend.provider), ms, now_ms);
-                std.log.warn("search: {t} is set aside for {d}ms, trying the next", .{
-                    backend.provider, ms,
-                });
-            },
-        }
+    switch (web.failover(tools, "search", backends, search, askBackend)) {
+        .text => |text| {
+            defer tools.gpa.free(text);
+            return try out.writeAll(text);
+        },
+        .failed => |err| return try Tools.fail(out, "search failed: {t}", .{err}),
+        .unreadable, .set_aside => return try Tools.fail(
+            out,
+            "every search backend is set aside after failing; add another to tools.web_search.providers, or wait",
+            .{},
+        ),
     }
-    if (failed) |err| return Tools.fail(out, "search failed: {t}", .{err});
-    return Tools.fail(
-        out,
-        "every search backend is set aside after failing; add another to tools.web_search.providers, or wait",
-        .{},
-    );
+}
+
+fn askBackend(search: Search, tools: Tools, backend: web.Backend) !web.Answer {
+    return try searchBackend(tools, backend, search.query, tools.settings.search.max_results);
 }
 
 fn searchBackend(tools: Tools, backend: web.Backend, query: []const u8, max_results: usize) !web.Answer {
@@ -177,7 +144,7 @@ fn expectSearch(mock: *Mock, case: Case) !void {
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
 
-    var backends: [max_backends]web.Backend = undefined;
+    var backends: [web.max_backends]web.Backend = undefined;
     for (case.backends, 0..) |backend, i| {
         backends[i] = .{ .provider = backend.provider, .api_key = backend.key, .endpoint = mock.url };
     }
