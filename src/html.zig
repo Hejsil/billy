@@ -669,21 +669,14 @@ fn writeFavicons(result: []const u8, out: *std.Io.Writer) !void {
     var origin_buffer: [256]u8 = undefined;
     var found = Search.Result.parse(result);
     while (found.next()) |one| {
-        const origin = originOf(one.url, &origin_buffer) orelse continue;
-        try bubble(one, origin, out);
+        const site = siteOf(one.url, &origin_buffer) orelse continue;
+        try bubble(one, site, out);
     }
 }
 
-fn hostOf(url: []const u8) ?[]const u8 {
-    const after_scheme = if (std.mem.find(u8, url, "://")) |i| url[i + 3 ..] else url;
-    const end = std.mem.findAny(u8, after_scheme, "/:") orelse after_scheme.len;
-    const host = after_scheme[0..end];
-    if (host.len == 0) return null;
-    return host;
-}
-
-fn bubble(found: Search.Result, origin: []const u8, out: *std.Io.Writer) !void {
-    const host = hostOf(found.url) orelse return;
+fn bubble(found: Search.Result, site: Site, out: *std.Io.Writer) !void {
+    const host = site.host;
+    const origin = site.origin;
     try out.writeAll("<a class=\"fav\" href=\"");
     try escape(found.url, out);
     try out.writeAll("\" title=\"");
@@ -696,14 +689,24 @@ fn bubble(found: Search.Result, origin: []const u8, out: *std.Io.Writer) !void {
     try out.writeAll("/favicon.ico\" alt=\"\" onerror=\"this.remove()\"></a>");
 }
 
-fn originOf(url: []const u8, buffer: []u8) ?[]const u8 {
+/// The host a web page is on, and the origin its favicon is asked from.
+const Site = struct { host: []const u8, origin: []const u8 };
+
+fn siteOf(url: []const u8, buffer: []u8) ?Site {
     const uri = std.Uri.parse(url) catch return null;
     if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https"))
         return null;
-    return std.mem.print(buffer, "{f}", .{uri.fmt(.{
-        .scheme = true,
-        .authority = true,
-    })}) catch null;
+    const host = switch (uri.host orelse return null) {
+        .raw, .percent_encoded => |text| text,
+    };
+    if (host.len == 0) return null;
+    return .{
+        .host = host,
+        .origin = std.mem.print(buffer, "{f}", .{uri.fmt(.{
+            .scheme = true,
+            .authority = true,
+        })}) catch return null,
+    };
 }
 
 fn toolBody(gpa: std.mem.Allocator, call: Tools.Call, result: []const u8, out: *std.Io.Writer) !void {
@@ -1329,10 +1332,20 @@ test "text that is not a list of results is given no bubbles" {
     try std.testing.expectEqual(@as(usize, 0), out.written().len);
 }
 
-test "hostOf strips the scheme, port and path" {
-    try std.testing.expectEqualStrings("api.deepseek.com", hostOf("https://api.deepseek.com/chat/completions").?);
-    try std.testing.expectEqualStrings("api.deepseek.com", hostOf("https://api.deepseek.com").?);
-    try std.testing.expectEqualStrings("localhost", hostOf("http://localhost:8080/v1/chat/completions").?);
-    try std.testing.expectEqualStrings("example.com", hostOf("example.com/v1").?);
-    try std.testing.expect(hostOf("https://") == null);
+fn expectSite(url: []const u8, host: []const u8, origin: []const u8) !void {
+    var buffer: [256]u8 = undefined;
+    const site = siteOf(url, &buffer).?;
+    try std.testing.expectEqualStrings(host, site.host);
+    try std.testing.expectEqualStrings(origin, site.origin);
+}
+
+test "siteOf takes the host and the origin from a page's url" {
+    try expectSite("https://api.deepseek.com/chat/completions", "api.deepseek.com", "https://api.deepseek.com");
+    try expectSite("https://api.deepseek.com", "api.deepseek.com", "https://api.deepseek.com");
+    try expectSite("http://localhost:8080/v1/chat/completions", "localhost", "http://localhost:8080");
+
+    var buffer: [256]u8 = undefined;
+    try std.testing.expect(siteOf("example.com/v1", &buffer) == null);
+    try std.testing.expect(siteOf("https://", &buffer) == null);
+    try std.testing.expect(siteOf("ftp://example.com/file", &buffer) == null);
 }
