@@ -231,8 +231,7 @@ const marks = struct {
 };
 
 pub const Heading = struct {
-    glyph: []const u8,
-    hue: Terminal.Writer.Color,
+    mark: Terminal.Writer.Mark,
     name: []const u8,
     target: []const u8,
 
@@ -255,7 +254,7 @@ pub const Heading = struct {
     }
 
     fn marked(mark: Terminal.Writer.Mark, name: []const u8, target: []const u8) Heading {
-        return .{ .glyph = mark.glyph, .hue = mark.hue, .name = name, .target = target };
+        return .{ .mark = mark, .name = name, .target = target };
     }
 };
 

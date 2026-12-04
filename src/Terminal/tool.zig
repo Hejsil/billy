@@ -20,8 +20,7 @@ pub fn describe(scratch: std.mem.Allocator, call: Tools.Call, result: []const u8
 /// Prints the header block of a call: which tool it is and what it acts on.
 pub fn printHead(scratch: std.mem.Allocator, call: Tools.Call, writer: Writer) !void {
     const head = Tools.Heading.of(call);
-    const mark = Writer.Mark{ .glyph = head.glyph, .hue = head.hue };
-    try mark.header(head.name, head.target, writer);
+    try head.mark.header(head.name, head.target, writer);
     switch (call) {
         .edit => |args| try printDiff(scratch, args.old_string, args.new_string, writer),
         .bash => |args| {
