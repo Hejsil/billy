@@ -484,44 +484,7 @@ test "parseArgs reads the sessions subcommand on its own" {
 }
 
 fn expectOptions(expected: Options, actual: Options) !void {
-    try std.testing.expectEqual(expected.help, actual.help);
-
-    switch (expected.command) {
-        .none => try std.testing.expect(actual.command == .none),
-        .resume_session => |asked| {
-            const actual_resume = actual.command.resume_session;
-            try std.testing.expectEqual(asked.help, actual_resume.help);
-            try expectOptionalString(asked.id, actual_resume.id);
-        },
-        .login => |login| {
-            const actual_login = actual.command.login;
-            try std.testing.expectEqual(login.help, actual_login.help);
-            try expectOptionalString(login.service, actual_login.service);
-        },
-        .serve => |serve| {
-            const actual_serve = actual.command.serve;
-            try std.testing.expectEqual(serve.help, actual_serve.help);
-            try std.testing.expectEqual(serve.port, actual_serve.port);
-            try std.testing.expectEqualStrings(serve.host, actual_serve.host);
-        },
-        .config => |config| {
-            const actual_config = actual.command.config;
-            try std.testing.expectEqual(config.help, actual_config.help);
-            try expectOptionalString(config.path, actual_config.path);
-            try expectOptionalString(config.value, actual_config.value);
-        },
-        .sessions => |sessions| try std.testing.expectEqual(sessions.help, actual.command.sessions.help),
-        .models => |models| {
-            const actual_models = actual.command.models;
-            try std.testing.expectEqual(models.refresh, actual_models.refresh);
-            try std.testing.expectEqual(models.help, actual_models.help);
-        },
-    }
-}
-
-fn expectOptionalString(expected: ?[]const u8, actual: ?[]const u8) !void {
-    try std.testing.expectEqual(expected == null, actual == null);
-    if (expected) |text| try std.testing.expectEqualStrings(text, actual.?);
+    try std.testing.expectEqualDeep(expected, actual);
 }
 
 const help_messages = [_]Help{

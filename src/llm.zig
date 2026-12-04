@@ -513,11 +513,6 @@ fn testClient(gpa: std.mem.Allocator, io: std.Io, http_client: *std.http.Client,
     return .{ .gpa = gpa, .io = io, .api_key = "k", .url = url, .model = "m", .http = http_client };
 }
 
-fn expectOptionalString(expected: ?[]const u8, actual: ?[]const u8) !void {
-    try std.testing.expectEqual(expected == null, actual == null);
-    if (expected) |text| try std.testing.expectEqualStrings(text, actual.?);
-}
-
 const ExpectedCall = struct {
     id: []const u8,
     name: []const u8,
@@ -556,8 +551,8 @@ fn expectStream(comptime events: []const u8, expected: ExpectedStream) !void {
     if (expected.total_tokens) |count| try std.testing.expectEqual(count, stream.usage().total_tokens);
 
     const message = try stream.message();
-    try expectOptionalString(expected.content, message.content);
-    try expectOptionalString(expected.reasoning, message.reasoning_content);
+    try std.testing.expectEqualDeep(expected.content, message.content);
+    try std.testing.expectEqualDeep(expected.reasoning, message.reasoning_content);
 
     const calls = message.tool_calls orelse &.{};
     try std.testing.expectEqual(expected.calls.len, calls.len);
