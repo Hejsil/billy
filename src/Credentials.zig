@@ -81,18 +81,10 @@ pub fn save(credentials: *const Credentials, io: std.Io, dir: std.Io.Dir) !void 
     defer atomic.deinit(io);
 
     var buffer: [4096]u8 = undefined;
-    var file: std.Io.File.Writer = .init(atomic.file, io, &buffer);
-    var json: std.json.Stringify = .{
-        .writer = &file.interface,
-        .options = .{ .whitespace = .indent_2 },
-    };
-    try credentials.write(&json);
+    var file = atomic.file.writer(io, &buffer);
+    try std.json.Stringify.value(Stored{ .credentials = credentials.keys }, .{ .whitespace = .indent_2 }, &file.interface);
     try file.flush();
     try atomic.replace(io);
-}
-
-fn write(credentials: *const Credentials, json: *std.json.Stringify) !void {
-    return try json.write(Stored{ .credentials = credentials.keys });
 }
 
 /// Whether a key can be stored for `name`: a service billy ships, or one the configuration names.
