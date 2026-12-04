@@ -733,7 +733,7 @@ test "the cursor steps over whole characters, not bytes" {
     try std.testing.expectEqual(0, prevChar(line, 0));
 }
 
-fn decodeKeys(bytes: []const u8) ![]u8 {
+fn expectKeys(bytes: []const u8, expected: []const u8) !void {
     var sink: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer sink.deinit();
     var ed = LineEditor.init(std.testing.io, &sink.writer, std.testing.allocator);
@@ -743,7 +743,7 @@ fn decodeKeys(bytes: []const u8) ![]u8 {
     ed.in_pos = 0;
     ed.in_len = bytes.len;
     var keys: std.ArrayList(u8) = .empty;
-    errdefer keys.deinit(std.testing.allocator);
+    defer keys.deinit(std.testing.allocator);
     while (ed.in_pos < ed.in_len) {
         try keys.append(std.testing.allocator, switch (try ed.nextKey()) {
             .char => |c| if (c[1] == 0) c[0] else '#',
@@ -753,13 +753,7 @@ fn decodeKeys(bytes: []const u8) ![]u8 {
             else => '?',
         });
     }
-    return keys.toOwnedSlice(std.testing.allocator);
-}
-
-fn expectKeys(bytes: []const u8, expected: []const u8) !void {
-    const keys = try decodeKeys(bytes);
-    defer std.testing.allocator.free(keys);
-    try std.testing.expectEqualStrings(expected, keys);
+    try std.testing.expectEqualStrings(expected, keys.items);
 }
 
 test "a newline in a paste is a line break and only enter submits" {
