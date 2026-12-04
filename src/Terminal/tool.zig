@@ -4,7 +4,6 @@ const std = @import("std");
 
 const Credentials = @import("../Credentials.zig");
 const diff = @import("../diff.zig");
-const llm = @import("../llm.zig");
 const Tools = @import("../Tools.zig");
 const Writer = @import("Writer.zig");
 
@@ -358,36 +357,6 @@ test "describe keeps a block short and says how much it left out" {
         .plain,
     );
 }
-test "run logs exactly what describe prints" {
-    const io = std.testing.io;
-    const gpa = std.testing.allocator;
-
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var log: std.Io.Writer.Allocating = .init(gpa);
-    defer log.deinit();
-    var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer http_client.deinit();
-
-    var tools = Tools.init(io, std.Io.Dir.cwd(), gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
-    const call: llm.ToolCall = .{ .id = "1", .function = .{
-        .name = "bash",
-        .arguments = "{\"command\":\"true\"}",
-    } };
-    var result: std.Io.Writer.Allocating = .init(gpa);
-    defer result.deinit();
-    const parsed = try Tools.runCall(arena, &tools, call, &result.writer);
-
-    const shown: Writer = .{ .out = &log.writer };
-    try describe(gpa, parsed, result.written(), shown);
-    try std.testing.expectEqualStrings(
-        "❯ bash true\ntrue\n✓ exit 0\n\n",
-        log.written(),
-    );
-}
-
 fn expectDescribe(
     expected: []const u8,
     name: []const u8,

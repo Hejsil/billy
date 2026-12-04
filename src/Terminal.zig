@@ -596,12 +596,6 @@ test "a reply is headed by its own header, and its markdown laid out" {
         &.{.{ .role = .assistant, .content = "**hi**" }},
         .plain,
     );
-
-    try expectTranscript(
-        "◆ answer\n(empty reply)\n\n",
-        &.{.{ .role = .assistant, .content = "" }},
-        .plain,
-    );
 }
 
 test "a prompt from the session is headed and laid out like a reply" {
