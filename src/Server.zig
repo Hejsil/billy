@@ -530,7 +530,7 @@ fn createSession(r: *Request, registry: *Registry) !void {
     if (parsed.value.text.len == 0)
         return r.reply(.text, "the prompt is empty\n", .bad_request);
 
-    try serveTurn(r, &session, r.server.options, parsed.value.text, .announce);
+    try serveTurn(r, &session, parsed.value.text, .announce);
 }
 
 fn askSession(r: *Request, registry: *Registry, id: []const u8) !void {
@@ -545,7 +545,7 @@ fn askSession(r: *Request, registry: *Registry, id: []const u8) !void {
     var session = (try r.open(id)) orelse return;
     defer session.deinit();
 
-    try serveTurn(r, &session, r.server.options, parsed.value.text, .quiet);
+    try serveTurn(r, &session, parsed.value.text, .quiet);
 }
 
 const Announce = enum { announce, quiet };
@@ -553,12 +553,11 @@ const Announce = enum { announce, quiet };
 fn serveTurn(
     r: *Request,
     session: *Session,
-    run_options: Agent.Options,
     text: []const u8,
     announce: Announce,
 ) !void {
     const gpa = r.server.gpa;
-    var agent = try Agent.init(r.server.io, gpa, run_options, session.cwd(), r.server.http_client);
+    var agent = try Agent.init(r.server.io, gpa, r.server.options, session.cwd(), r.server.http_client);
     defer agent.deinit();
     try agent.prepare(session);
 
