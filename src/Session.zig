@@ -60,23 +60,6 @@ pub const Message = extern struct {
     tool_call_id: Pool.Index = .none,
     reasoning: Pool.Index = .none,
     tool_calls: ToolCallIndex = .empty,
-
-    pub fn resolve(message: Message, session: *const Session, allocator: std.mem.Allocator) !llm.Message {
-        const stored = message.tool_calls.resolve(session);
-        var calls: ?[]const llm.ToolCall = null;
-        if (stored.len > 0) {
-            const resolved = try allocator.alloc(llm.ToolCall, stored.len);
-            for (stored, resolved) |tool_call, *out| out.* = tool_call.resolve(session);
-            calls = resolved;
-        }
-        return .{
-            .role = message.role,
-            .content = session.pool.get(message.content),
-            .tool_call_id = session.pool.get(message.tool_call_id),
-            .reasoning_content = session.pool.get(message.reasoning),
-            .tool_calls = calls,
-        };
-    }
 };
 
 pub const Tool = extern struct {
@@ -113,10 +96,6 @@ pub fn open(
     errdefer session.deinit();
     if (resume_id != null) try session.load();
     return session;
-}
-
-pub fn create(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, named_id: []const u8, start_cwd: []const u8) !Session {
-    return try named(io, dir, gpa, named_id, start_cwd);
 }
 
 fn named(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, named_id: ?[]const u8, start_cwd: []const u8) !Session {
@@ -263,22 +242,6 @@ pub fn toolResult(session: *const Session, from: usize, call: []const u8) []cons
     return "";
 }
 
-/// The conversation as plain API messages, resolved out of the pool, the system prompt first.
-pub fn resolvedMessages(session: *const Session, allocator: std.mem.Allocator) ![]const llm.Message {
-    const lead: usize = if (session.systemPrompt() != null) 1 else 0;
-    const messages = try allocator.alloc(llm.Message, lead + session.messages.items.len);
-    var out: usize = 0;
-    if (session.systemPrompt()) |prompt| {
-        messages[0] = .{ .role = .system, .content = prompt };
-        out = 1;
-    }
-    for (session.messages.items) |message| {
-        messages[out] = try message.resolve(session, allocator);
-        out += 1;
-    }
-    return messages;
-}
-
 /// Adds a message, and writes the session out once a request could be built from what is on disk.
 pub fn append(session: *Session, message: llm.Message) !void {
     try session.appendMessage(message);
@@ -343,11 +306,6 @@ pub fn model(session: *const Session) ?[]const u8 {
 /// The choice to send the session to: its own model, or `fallback` for one saved without it.
 pub fn modelChoice(session: *const Session, fallback: []const u8) []const u8 {
     return session.model() orelse fallback;
-}
-
-pub fn ensureSystemPrompt(session: *Session, system_prompt: []const u8) !void {
-    if (session.systemPrompt() != null) return;
-    try session.setSystemPrompt(system_prompt);
 }
 
 pub fn setTools(session: *Session, definitions: []const Definition) !void {
@@ -811,6 +769,30 @@ pub fn delete(io: std.Io, dir: std.Io.Dir, session_id: []const u8) !void {
     };
 }
 
+/// The conversation as plain API messages, the system prompt first, for a test to look through.
+fn resolvedMessages(session: *const Session, allocator: std.mem.Allocator) ![]const llm.Message {
+    const lead: usize = if (session.systemPrompt() != null) 1 else 0;
+    const messages = try allocator.alloc(llm.Message, lead + session.messages.items.len);
+    if (session.systemPrompt()) |prompt| messages[0] = .{ .role = .system, .content = prompt };
+    for (session.messages.items, messages[lead..]) |message, *out| {
+        const stored = message.tool_calls.resolve(session);
+        var calls: ?[]const llm.ToolCall = null;
+        if (stored.len > 0) {
+            const resolved = try allocator.alloc(llm.ToolCall, stored.len);
+            for (stored, resolved) |tool_call, *call| call.* = tool_call.resolve(session);
+            calls = resolved;
+        }
+        out.* = .{
+            .role = message.role,
+            .content = session.pool.get(message.content),
+            .tool_call_id = session.pool.get(message.tool_call_id),
+            .reasoning_content = session.pool.get(message.reasoning),
+            .tool_calls = calls,
+        };
+    }
+    return messages;
+}
+
 fn newTestSession(tmp: *std.testing.TmpDir) !Session {
     return try Session.open(std.testing.io, tmp.dir, std.testing.allocator, null, "/work");
 }
@@ -897,7 +879,7 @@ test "a session can be started for an id that has no file yet" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var session = try Session.create(std.testing.io, tmp.dir, gpa, "made-by-hand", "/work");
+    var session = try Session.named(std.testing.io, tmp.dir, gpa, "made-by-hand", "/work");
     defer session.deinit();
     try std.testing.expectEqualStrings("made-by-hand", session.id());
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, session.id(), .{}));
@@ -910,7 +892,7 @@ test "a session can be started for an id that has no file yet" {
 
     try std.testing.expectError(
         error.InvalidSessionId,
-        Session.create(std.testing.io, tmp.dir, gpa, "../escape", "/work"),
+        Session.named(std.testing.io, tmp.dir, gpa, "../escape", "/work"),
     );
 }
 
@@ -1117,7 +1099,7 @@ fn writeSessionIn(
     session_cwd: []const u8,
     written_ms: i64,
 ) !void {
-    var session = try Session.create(std.testing.io, tmp.dir, gpa, session_id, session_cwd);
+    var session = try Session.named(std.testing.io, tmp.dir, gpa, session_id, session_cwd);
     defer session.deinit();
     try session.append(.{ .role = .user, .content = "hi" });
     try session.save();
@@ -1361,7 +1343,7 @@ test "a listing and the latest session are read from the header alone" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var session = try Session.create(std.testing.io, tmp.dir, gpa, "listed", "/work");
+    var session = try Session.named(std.testing.io, tmp.dir, gpa, "listed", "/work");
     defer session.deinit();
     try session.setTitle("a listed session");
     try session.append(.{ .role = .user, .content = "hello" });
@@ -1792,7 +1774,7 @@ test "a session that fails part way through reading its tools frees what it took
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var session = try Session.create(std.testing.io, tmp.dir, std.testing.allocator, "tools", "/work");
+    var session = try Session.named(std.testing.io, tmp.dir, std.testing.allocator, "tools", "/work");
     defer session.deinit();
     try session.setTools(&.{
         .{ .name = "read", .description = "d", .parameters = "{\"type\":\"object\"}" },
@@ -1822,7 +1804,7 @@ test "the messages a request carries start at the latest compaction" {
         "{\"role\":\"user\",\"content\":\"latest\"}]");
 }
 
-test "the system prompt is kept apart from the conversation and is not replaced" {
+test "the system prompt is kept apart from the conversation" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -1835,8 +1817,6 @@ test "the system prompt is kept apart from the conversation and is not replaced"
     try std.testing.expectEqual(0, session.messages.items.len);
 
     try session.append(.{ .role = .user, .content = "hi" });
-    try session.ensureSystemPrompt("a different prompt");
-    try std.testing.expectEqualStrings("current prompt", session.systemPrompt().?);
     try std.testing.expectEqual(1, session.messages.items.len);
 
     try session.setSystemPrompt("a different prompt");
@@ -2076,7 +2056,7 @@ test "the id a session was opened by is the one it reads back" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var session = try Session.create(std.testing.io, tmp.dir, gpa, "dev", "/work");
+    var session = try Session.named(std.testing.io, tmp.dir, gpa, "dev", "/work");
     defer session.deinit();
     try session.append(.{ .role = .user, .content = "hello" });
 
