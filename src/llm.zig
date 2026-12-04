@@ -529,10 +529,15 @@ const ExpectedStream = struct {
 };
 
 fn expectStream(comptime events: []const u8, expected: ExpectedStream) !void {
+    return try expectAnswered(Mock.eventStream(events), expected);
+}
+
+/// A completion against a provider that answers with `answer`, read the way `expected` says.
+fn expectAnswered(answer: *const fn (usize, []const u8) Mock.Answer, expected: ExpectedStream) !void {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
-    var mock = try Mock.start("/chat/completions", 1, Mock.eventStream(events));
+    var mock = try Mock.start("/chat/completions", 1, answer);
     defer mock.deinit();
     try mock.serve();
 
@@ -699,7 +704,6 @@ test "a delta that spells its fields as null is read, not dropped" {
 }
 test "a streamed reply that arrived compressed is read" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
 
     const events =
         "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n" ++
@@ -732,27 +736,11 @@ test "a streamed reply that arrived compressed is read" {
     };
     gzipped.body = compressed.written();
 
-    const messages = [_]Message{.{ .role = .user, .content = "hi" }};
-    var mock = try Mock.start("/chat/completions", 1, gzipped.answer);
-    defer mock.deinit();
-    try mock.serve();
-
-    var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer http_client.deinit();
-    var client = testClient(gpa, io, &http_client, mock.url);
-
-    var stream = try client.complete(gpa, "01ABC", &messages, @as([]const NoTools, &.{}));
-    defer stream.deinit();
-    while (try stream.next()) |_| {}
-
-    try mock.await();
-
-    try std.testing.expectEqualStrings("hello", (try stream.message()).content.?);
+    try expectAnswered(gzipped.answer, .{ .content = "hello" });
 }
 
 test "a frame that arrives in pieces is joined" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
 
     const long = try gpa.alloc(u8, 30_000);
     defer gpa.free(long);
@@ -770,36 +758,18 @@ test "a frame that arrives in pieces is joined" {
     };
     streamed.body = reply;
 
-    const messages = [_]Message{.{ .role = .user, .content = "hi" }};
-    var mock = try Mock.start("/chat/completions", 1, streamed.answer);
-    defer mock.deinit();
-    try mock.serve();
-
-    var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer http_client.deinit();
-    var client = testClient(gpa, io, &http_client, mock.url);
-
-    var stream = try client.complete(gpa, "01ABC", &messages, @as([]const NoTools, &.{}));
-    defer stream.deinit();
-    while (try stream.next()) |_| {}
-
-    try mock.await();
-
-    const content = (try stream.message()).content.?;
-    try std.testing.expectEqualStrings(long, content[0..long.len]);
-    try std.testing.expectEqualStrings("the end", content[long.len..]);
+    const content = try gpa.print("{s}the end", .{long});
+    defer gpa.free(content);
+    try expectAnswered(streamed.answer, .{ .content = content });
 }
 
 test "a payload that runs over more than one data line is joined" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
     // OpenAI sends a chunk's JSON on one line, but that is its serializer's doing and not something
     // a client may lean on: the format is a stream of events, an event's payload is every one of
     // its `data:` lines, and a provider built on a generic emitter that splits on newlines -- one
-    // that pretty-prints its JSON, say -- sends the object over several of them.
-    const messages = [_]Message{.{ .role = .user, .content = "hi" }};
-    var mock = try Mock.start("/chat/completions", 1, Mock.eventStream(
+    // that pretty-prints its JSON, say -- sends the object over several of them. One frame is one
+    // delta, however many lines its payload took.
+    try expectStream(
         "data: {\n" ++
             "data:   \"choices\": [\n" ++
             "data:     {\"delta\": {\"content\": \"hel\"}}\n" ++
@@ -807,26 +777,8 @@ test "a payload that runs over more than one data line is joined" {
             "data: }\n\n" ++
             "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n" ++
             "data: [DONE]\n\n",
-    ));
-    defer mock.deinit();
-    try mock.serve();
-
-    var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer http_client.deinit();
-    var client = clientAgainst(gpa, io, &http_client, mock.url, 1);
-
-    var stream = try client.complete(gpa, "01ABC", &messages, @as([]const NoTools, &.{}));
-    defer stream.deinit();
-
-    // One frame is one delta, however many lines its payload took, so the test counts the deltas it
-    // is handed rather than reading the message, which adds them up.
-    var deltas: usize = 0;
-    while (try stream.next()) |_| deltas += 1;
-
-    try mock.await();
-
-    try std.testing.expectEqual(2, deltas);
-    try std.testing.expectEqualStrings("hello", (try stream.message()).content.?);
+        .{ .content = "hello", .deltas = 2 },
+    );
 }
 
 test "the fields beside data carry nothing billy reads" {
