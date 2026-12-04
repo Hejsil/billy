@@ -136,7 +136,7 @@ pub fn list(
         try rows.append(gpa, .{ .name = name, .purpose = configured_purpose, .state = state });
     }
     for (credentials.names()) |name| {
-        if (purposeOf(name) != null or definedIn(name, providers)) continue;
+        if (acceptable(name, providers)) continue;
         const purpose = if (catalog.find(name) != null) catalog_purpose else dangling_purpose;
         try rows.append(gpa, .{ .name = name, .purpose = purpose, .state = .stored });
     }
