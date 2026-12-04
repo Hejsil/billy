@@ -635,36 +635,41 @@ fn rowAt(line: []const u8, content_width: usize, cursor: usize) Row {
     var index: usize = 0;
     var lines = Lines{ .text = line };
     while (lines.next()) |one| {
+        const text = line[one.start..one.end];
+        const columns_wide = columns(text);
+        const rows = rowsFor(columns_wide, content_width);
         if (cursor <= one.end) {
-            const text = line[one.start..one.end];
-            const rows = rowsFor(columns(text), content_width);
             const within = @min(columns(line[one.start..cursor]) / content_width, rows - 1);
-            const range = rowRange(line, content_width, index + within);
+            const range = rowIn(text, one.start, within, content_width, columns_wide);
             return .{ .index = index + within, .start = range.start, .end = range.end };
         }
-        index += rowsFor(columns(line[one.start..one.end]), content_width);
+        index += rows;
     }
     return .{ .index = index, .start = line.len, .end = line.len };
 }
 
-fn rowRange(line: []const u8, content_width: usize, index: usize) struct { start: usize, end: usize } {
+fn rowRange(line: []const u8, content_width: usize, index: usize) RowRange {
     var row: usize = 0;
     var lines = Lines{ .text = line };
     while (lines.next()) |one| {
         const text = line[one.start..one.end];
-        const rows = rowsFor(columns(text), content_width);
-        if (index < row + rows) {
-            const columns_wide = columns(text);
-            const within = index - row;
-            return .{
-                .start = one.start + columnOffset(text, within * content_width),
-                .end = one.start + columnOffset(text, @min((within + 1) * content_width, columns_wide)),
-            };
-        }
+        const columns_wide = columns(text);
+        const rows = rowsFor(columns_wide, content_width);
+        if (index < row + rows) return rowIn(text, one.start, index - row, content_width, columns_wide);
         row += rows;
     }
     return .{ .start = line.len, .end = line.len };
 }
+
+/// The bytes of row `within` of the logical line `text`, which starts at `start` in the draft.
+fn rowIn(text: []const u8, start: usize, within: usize, content_width: usize, columns_wide: usize) RowRange {
+    return .{
+        .start = start + columnOffset(text, within * content_width),
+        .end = start + columnOffset(text, @min((within + 1) * content_width, columns_wide)),
+    };
+}
+
+const RowRange = struct { start: usize, end: usize };
 
 /// The logical lines of `text`: the byte range of each, without the newline that ends it.
 const Lines = struct {
