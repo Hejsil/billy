@@ -114,9 +114,14 @@ fn find(gpa: std.mem.Allocator, haystack: []const u8, needle: []const u8) !Found
     if (spans.items.len > 0)
         return .{ .rule = .exact, .spans = spans };
 
+    const haystack_lines = try splitLines(gpa, haystack);
+    defer gpa.free(haystack_lines);
+    const needle_lines = try splitLines(gpa, needle);
+    defer gpa.free(needle_lines);
+
     for ([_]Matching{ .trailing_whitespace, .indentation }) |tier| {
         const trim: Trim = if (tier == .indentation) .both else .trim_end;
-        try findLines(gpa, haystack, needle, trim, &spans);
+        try findLines(gpa, .{ .text = haystack, .lines = haystack_lines }, .{ .text = needle, .lines = needle_lines }, trim, &spans);
         if (spans.items.len > 0) {
             return .{ .rule = tier, .spans = spans };
         }
@@ -127,18 +132,19 @@ fn find(gpa: std.mem.Allocator, haystack: []const u8, needle: []const u8) !Found
 
 const Span = struct { start: usize, end: usize };
 
+const Split = struct { text: []const u8, lines: []const Line };
+
 fn findLines(
     gpa: std.mem.Allocator,
-    haystack: []const u8,
-    needle: []const u8,
+    haystack_split: Split,
+    needle_split: Split,
     trim: Trim,
     spans: *std.ArrayList(Span),
 ) !void {
-    const haystack_lines = try splitLines(gpa, haystack);
-    defer gpa.free(haystack_lines);
-
-    const needle_lines = try splitLines(gpa, needle);
-    defer gpa.free(needle_lines);
+    const haystack = haystack_split.text;
+    const haystack_lines = haystack_split.lines;
+    const needle = needle_split.text;
+    const needle_lines = needle_split.lines;
 
     if (needle_lines.len == 0 or needle_lines.len > haystack_lines.len)
         return;
