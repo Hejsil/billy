@@ -630,26 +630,43 @@ pub fn list(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator) ![]Named {
 }
 
 /// The id of the session last written to from `start_cwd`, or null if none was started there.
+/// One pass over the files, in the order `list` gives them, without reading titles or sorting.
 pub fn latest(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, start_cwd: []const u8) !?[]const u8 {
-    const listed = try list(io, dir, gpa);
-    defer freeList(listed, gpa);
+    var iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
+    defer iter_dir.close(io);
 
-    for (listed) |listed_session| {
-        var file = dir.openFile(io, listed_session.id, .{}) catch continue;
+    var found: ?[]u8 = null;
+    errdefer if (found) |name| gpa.free(name);
+    var found_written: i64 = 0;
+
+    var entries = iter_dir.iterate();
+    while (try entries.next(io)) |entry| {
+        if (entry.kind != .file or !usableName(entry.name)) continue;
+
+        var file = iter_dir.openFile(io, entry.name, .{}) catch continue;
         defer file.close(io);
-
         const stat = file.stat(io) catch continue;
+        const written = stat.mtime.toMilliseconds();
+        if (found) |name| {
+            const newer = written > found_written or
+                (written == found_written and std.mem.order(u8, entry.name, name) == .gt);
+            if (!newer) continue;
+        }
+
         const stored = cwdFrom(io, gpa, file, stat.size) catch |err| switch (err) {
             error.OutOfMemory => return err,
             // A file that cannot be read through is not the session to continue here.
             else => continue,
         };
         defer if (stored) |text| gpa.free(text);
-        if (stored) |text| {
-            if (std.mem.eql(u8, text, start_cwd)) return try gpa.dupe(u8, listed_session.id);
-        }
+        if (!std.mem.eql(u8, stored orelse continue, start_cwd)) continue;
+
+        const owned = try gpa.dupe(u8, entry.name);
+        if (found) |name| gpa.free(name);
+        found = owned;
+        found_written = written;
     }
-    return null;
+    return found;
 }
 
 /// One session as a listing shows it: the id that names it and its title, "" until it is named.
