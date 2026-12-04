@@ -504,7 +504,7 @@ fn emitMessage(
 
     for (skip..calls) |i| {
         const call = session.callAt(message, i);
-        const parsed = Tools.parseCallNamed(arena, call.name, call.arguments);
+        const parsed = Tools.parse(arena, call);
         const result = session.toolResult(index + 1, call.id);
         try emitter.show(.{ .tool_begin = parsed });
         try emitter.show(.{ .tool_end = .{ .call = parsed, .result = result } });

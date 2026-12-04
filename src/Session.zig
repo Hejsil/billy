@@ -240,23 +240,12 @@ pub fn setTitle(session: *Session, text: []const u8) !void {
     session.interned.title = try session.pool.intern(session.gpa, std.mem.trim(u8, text, " \t\r\n"));
 }
 
-pub const Call = struct {
-    id: []const u8,
-    name: []const u8,
-    arguments: []const u8,
-};
-
 pub fn contentOf(session: *const Session, message: Message) ?[]const u8 {
     return session.pool.get(message.content);
 }
 
-pub fn callAt(session: *const Session, message: Message, index: usize) Call {
-    const call = message.tool_calls.resolve(session)[index];
-    return .{
-        .id = session.textOf(call.id),
-        .name = session.textOf(call.function.name),
-        .arguments = session.textOf(call.function.arguments),
-    };
+pub fn callAt(session: *const Session, message: Message, index: usize) llm.ToolCall {
+    return message.tool_calls.resolve(session)[index].resolve(session);
 }
 
 pub fn toolResult(session: *const Session, from: usize, call: []const u8) []const u8 {
@@ -1635,13 +1624,13 @@ test "a stored message reads back as its parts" {
 
     const first = session.callAt(assistant, 0);
     try std.testing.expectEqualStrings("call_1", first.id);
-    try std.testing.expectEqualStrings("read", first.name);
-    try std.testing.expectEqualStrings("{\"path\":\"a.zig\"}", first.arguments);
+    try std.testing.expectEqualStrings("read", first.function.name);
+    try std.testing.expectEqualStrings("{\"path\":\"a.zig\"}", first.function.arguments);
 
     const second = session.callAt(assistant, 1);
     try std.testing.expectEqualStrings("call_2", second.id);
-    try std.testing.expectEqualStrings("bash", second.name);
-    try std.testing.expectEqualStrings("{}", second.arguments);
+    try std.testing.expectEqualStrings("bash", second.function.name);
+    try std.testing.expectEqualStrings("{}", second.function.arguments);
 }
 
 test "a tool result is found only from where the search starts" {
