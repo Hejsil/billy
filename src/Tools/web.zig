@@ -341,7 +341,7 @@ pub fn request(
         _ = discarded.discardRemaining() catch {
             // What is left of a response being thrown away is thrown away too.
         };
-        if (retry_after_ms) |ms| return .{ .retry_after_ms = @intCast(@min(ms, max_retry_after_ms)) };
+        if (retry_after_ms) |ms| return .{ .retry_after_ms = ms };
         return error.RequestFailed;
     }
 
@@ -367,8 +367,6 @@ pub fn queryUrl(
     try url.writer.print(tail, tail_args);
     return url.toOwnedSlice();
 }
-
-const max_retry_after_ms: u64 = @intCast(Health.max_wait_ms);
 
 test "a query is percent-encoded into a url" {
     const gpa = std.testing.allocator;

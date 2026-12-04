@@ -207,14 +207,14 @@ pub const Client = struct {
         return .{ .stream = stream };
     }
 
-    fn pause(client: *Client, attempt: usize, retry_after_ms: ?u64) !void {
+    fn pause(client: *Client, attempt: usize, retry_after_ms: ?i64) !void {
         const wait = client.pauseFor(attempt, retry_after_ms);
         std.log.warn("retrying in {d}ms", .{wait.toMilliseconds()});
         return try client.io.sleep(wait, .awake);
     }
 
-    fn pauseFor(client: *Client, attempt: usize, retry_after_ms: ?u64) std.Io.Duration {
-        if (retry_after_ms) |ms| return .fromMilliseconds(@intCast(@min(ms, max_retry_after_ms)));
+    fn pauseFor(client: *Client, attempt: usize, retry_after_ms: ?i64) std.Io.Duration {
+        if (retry_after_ms) |ms| return .fromMilliseconds(@min(ms, max_retry_after_ms));
         const base: u64 = @intCast(@max(client.retry_backoff.toMilliseconds(), 0));
         // The shift is capped so that a long attempt count cannot overflow it; the exponential is
         // capped anyway, so a large one is the same as this.
@@ -230,7 +230,8 @@ pub const Client = struct {
 };
 
 const max_backoff_ms: u64 = 30_000;
-const max_retry_after_ms: u64 = 60_000;
+/// Shorter than a backend is set aside for: this wait is slept through, with the user waiting on it.
+const max_retry_after_ms: i64 = 60_000;
 
 const Answer = union(enum) {
     stream: *Stream,
@@ -239,7 +240,7 @@ const Answer = union(enum) {
 
     const Failure = struct {
         status: std.http.Status,
-        retry_after_ms: ?u64 = null,
+        retry_after_ms: ?i64 = null,
         body: []u8,
 
         fn deinit(failure: Failure, gpa: std.mem.Allocator) void {
@@ -954,7 +955,7 @@ test "pauseFor honors Retry-After and otherwise backs off with jitter" {
         client.pauseFor(0, 3000).toMilliseconds(),
     );
     try std.testing.expectEqual(
-        @as(i64, max_retry_after_ms),
+        max_retry_after_ms,
         client.pauseFor(0, max_retry_after_ms * 10).toMilliseconds(),
     );
 

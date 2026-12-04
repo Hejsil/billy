@@ -80,7 +80,8 @@ fn waitFor(failures: u32) i64 {
     return @min(base_wait_ms << shift, max_wait_ms);
 }
 
-pub fn retryAfterMs(head: []const u8) ?u64 {
+/// The wait a response's `Retry-After` asks for, held to the longest a backend is set aside.
+pub fn retryAfterMs(head: []const u8) ?i64 {
     var lines = std.mem.splitSequence(u8, head, "\r\n");
     _ = lines.next(); // the status line
     while (lines.next()) |line| {
@@ -88,12 +89,13 @@ pub fn retryAfterMs(head: []const u8) ?u64 {
         if (!std.ascii.eqlIgnoreCase(line[0..colon], "retry-after")) continue;
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
         const seconds = std.fmt.parseInt(u64, value, 10) catch return null;
-        return std.math.mul(u64, seconds, 1000) catch std.math.maxInt(u64);
+        const capped: i64 = @min(seconds, @divExact(max_wait_ms, 1000));
+        return capped * 1000;
     }
     return null;
 }
 
-fn expectRetryAfter(header: []const u8, expected: ?u64) !void {
+fn expectRetryAfter(header: []const u8, expected: ?i64) !void {
     try std.testing.expectEqual(expected, retryAfterMs(header));
 }
 
@@ -103,6 +105,7 @@ test "retryAfterMs reads the seconds form and ignores the rest" {
         2000,
     );
     try expectRetryAfter("HTTP/1.1 503\r\nretry-after: 5\r\n\r\n", 5000);
+    try expectRetryAfter("HTTP/1.1 503\r\nRetry-After: 99999999999999999\r\n\r\n", max_wait_ms);
     try expectRetryAfter("HTTP/1.1 200 OK\r\n\r\n", null);
     try expectRetryAfter("HTTP/1.1 429\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n", null);
 }
