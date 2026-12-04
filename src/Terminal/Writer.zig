@@ -135,22 +135,25 @@ fn writeLine(writer: Writer, bytes: []const u8) !void {
 const Keeping = enum { body, line };
 
 fn writeFiltered(writer: Writer, bytes: []const u8, comptime keeping: Keeping) !void {
+    var run: usize = 0;
     var at: usize = 0;
     while (at < bytes.len) {
-        const len: usize = std.unicode.utf8ByteSequenceLength(bytes[at]) catch {
-            at += 1;
-            continue;
-        };
+        const len: usize = std.unicode.utf8ByteSequenceLength(bytes[at]) catch 0;
         if (at + len > bytes.len) break;
         // zlinter-disable-next-line no_deprecated - std has no replacement yet
-        const codepoint = std.unicode.utf8Decode(bytes[at..][0..len]) catch {
-            at += 1;
-            continue;
-        };
-        at += len;
-        if (control(codepoint) and !(keeping == .body and (codepoint == '\n' or codepoint == '\t'))) continue;
-        try writer.write(bytes[at - len .. at]);
+        const decoded: ?u21 = if (len == 0) null else std.unicode.utf8Decode(bytes[at..][0..len]) catch null;
+        const step = if (decoded == null) 1 else len;
+        const dropped = if (decoded) |codepoint|
+            control(codepoint) and !(keeping == .body and (codepoint == '\n' or codepoint == '\t'))
+        else
+            true;
+        if (dropped) {
+            try writer.write(bytes[run..at]);
+            run = at + step;
+        }
+        at += step;
     }
+    try writer.write(bytes[run..at]);
 }
 
 fn control(codepoint: u21) bool {
