@@ -103,12 +103,19 @@ fn dropStream(self: *Terminal) void {
     self.answer = null;
 }
 
+fn settle(self: *Terminal, stream: enum { end, drop }) !void {
+    try self.endReasoning();
+    switch (stream) {
+        .end => _ = try self.endStream(),
+        .drop => self.dropStream(),
+    }
+}
+
 fn show(e: *Agent.Emitter, block: Agent.Block) anyerror!void {
     const self = selfOf(e);
     switch (block) {
         .prompt => |text| {
-            try self.endReasoning();
-            self.dropStream();
+            try self.settle(.drop);
             try printPrompt(self.scratch, self.writer, text);
             try self.writer.flush();
         },
@@ -118,8 +125,7 @@ fn show(e: *Agent.Emitter, block: Agent.Block) anyerror!void {
             try printAnswer(self.scratch, self.writer, content);
         },
         .tool_begin => |call| {
-            _ = try self.endReasoning();
-            _ = try self.endStream();
+            try self.settle(.end);
             try tool.printHead(self.scratch, call, self.writer);
             try self.writer.flush();
         },
@@ -131,19 +137,16 @@ fn show(e: *Agent.Emitter, block: Agent.Block) anyerror!void {
         // The terminal stands the two in with one line rather than showing them, which is what a
         // compaction has always looked like here.
         .compacted => {
-            try self.endReasoning();
-            self.dropStream();
+            try self.settle(.drop);
             try printCompacted(self.writer);
         },
         .notice => |text| {
-            _ = try self.endReasoning();
-            _ = try self.endStream();
+            try self.settle(.end);
             try self.writer.print("{s}\n\n", .{text});
             try self.writer.flush();
         },
         .hidden => |count| {
-            try self.endReasoning();
-            self.dropStream();
+            try self.settle(.drop);
             try printElided(count, self.writer);
         },
     }
