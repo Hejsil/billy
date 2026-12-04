@@ -642,15 +642,18 @@ const Stream = struct {
         try self.body.end();
     }
 
+    /// Compact JSON holds no raw newline, so it is written straight into the event's one data line.
     fn send(self: *Stream, event: []const u8, payload: anytype) !void {
-        var data: std.Io.Writer.Allocating = .init(self.gpa);
-        defer data.deinit();
-        try std.json.Stringify.value(payload, .{}, &data.writer);
-        try self.write(event, data.written());
+        try self.body.writer.print("event: {s}\ndata: {f}\n\n", .{ event, std.json.fmt(payload, .{}) });
+        try self.flush();
     }
 
     fn write(self: *Stream, event: []const u8, data: []const u8) !void {
         try self.body.writer.print("event: {s}\ndata: {s}\n\n", .{ event, data });
+        try self.flush();
+    }
+
+    fn flush(self: *Stream) !void {
         try self.body.writer.flush();
         try self.body.flush();
     }
