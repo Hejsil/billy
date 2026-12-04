@@ -1457,120 +1457,89 @@ test "prepare gives a fresh session the user's instructions from the configurati
 }
 
 test "a first prompt gives the session its prompt and tools, and is asked as typed" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
-    defer session.deinit();
-    var setup = try TestSetup.init(gpa, "m");
-    defer setup.deinit();
-    var agent = try testAgent(io, gpa, setup, null);
-    defer agent.deinit();
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
-    const waiting = try agent.take(terminal.emitter(), &session, "do the thing");
+    const waiting = try harness.agent.take(terminal.emitter(), &harness.session, "do the thing");
 
     try std.testing.expectEqualStrings("do the thing", waiting.prompt.text);
     try std.testing.expectEqualStrings("do the thing", waiting.prompt.title.?);
-    try std.testing.expectEqualStrings("do the thing", session.title().?);
-    try std.testing.expect(session.systemPrompt() != null);
-    try std.testing.expect(session.tools.items.len > 0);
+    try std.testing.expectEqualStrings("do the thing", harness.session.title().?);
+    try std.testing.expect(harness.session.systemPrompt() != null);
+    try std.testing.expect(harness.session.tools.items.len > 0);
 }
 
 test "a prompt after the first leaves the session as it was set up" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
-    defer session.deinit();
-    var setup = try TestSetup.init(gpa, "m");
-    defer setup.deinit();
-    var agent = try testAgent(io, gpa, setup, null);
-    defer agent.deinit();
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
 
-    _ = try agent.take(terminal.emitter(), &session, "the first thing");
-    const prompt_text = try gpa.dupe(u8, session.systemPrompt().?);
+    _ = try harness.agent.take(terminal.emitter(), &harness.session, "the first thing");
+    const prompt_text = try gpa.dupe(u8, harness.session.systemPrompt().?);
     defer gpa.free(prompt_text);
-    try session.append(.{ .role = .assistant, .content = "done" });
+    try harness.session.append(.{ .role = .assistant, .content = "done" });
 
-    const later = try agent.take(terminal.emitter(), &session, "/chat is this a command?");
+    const later = try harness.agent.take(terminal.emitter(), &harness.session, "/chat is this a command?");
     try std.testing.expectEqualStrings("/chat is this a command?", later.prompt.text);
     try std.testing.expect(later.prompt.title == null);
-    try std.testing.expectEqualStrings(prompt_text, session.systemPrompt().?);
+    try std.testing.expectEqualStrings(prompt_text, harness.session.systemPrompt().?);
 }
 
 test "the model command says where the session is sent, and moves it there" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
-    defer session.deinit();
-    var setup = try TestSetup.init(gpa, "m");
-    defer setup.deinit();
-    var agent = try testAgent(io, gpa, setup, null);
-    defer agent.deinit();
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
 
-    const asked = try agent.take(terminal.emitter(), &session, "/model");
+    const asked = try harness.agent.take(terminal.emitter(), &harness.session, "/model");
     try std.testing.expect(asked == .ran);
     try std.testing.expect(std.mem.find(u8, out.written(), "the model is test/m") != null);
-    try std.testing.expect(session.model() == null);
+    try std.testing.expect(harness.session.model() == null);
 
-    const moved = try agent.take(terminal.emitter(), &session, "/model other/other-model");
+    const moved = try harness.agent.take(terminal.emitter(), &harness.session, "/model other/other-model");
     try std.testing.expect(moved == .ran);
-    try std.testing.expectEqualStrings("other/other-model", session.model().?);
+    try std.testing.expectEqualStrings("other/other-model", harness.session.model().?);
     try std.testing.expect(std.mem.find(u8, out.written(), "the model is now other/other-model") != null);
 
-    const refused = try agent.take(terminal.emitter(), &session, "/model other-model");
+    const refused = try harness.agent.take(terminal.emitter(), &harness.session, "/model other-model");
     try std.testing.expect(refused == .ran);
     try std.testing.expect(std.mem.find(u8, out.written(), "a model is named as <provider>/<model>") != null);
-    try std.testing.expectEqualStrings("other/other-model", session.model().?);
+    try std.testing.expectEqualStrings("other/other-model", harness.session.model().?);
 }
 
 test "a model chosen mid-session is the one the session is resumed with" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
 
-    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
-    defer session.deinit();
-    var setup = try TestSetup.init(gpa, "m");
-    defer setup.deinit();
-    var agent = try testAgent(io, gpa, setup, null);
-    defer agent.deinit();
-
-    try session.append(.{ .role = .user, .content = "hello" });
+    try harness.session.append(.{ .role = .user, .content = "hello" });
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
 
-    const moved = try agent.take(terminal.emitter(), &session, "/model other/other-model");
+    const moved = try harness.agent.take(terminal.emitter(), &harness.session, "/model other/other-model");
     try std.testing.expect(moved == .ran);
 
-    const id = try gpa.dupe(u8, session.id());
+    const id = try gpa.dupe(u8, harness.session.id());
     defer gpa.free(id);
-    var resumed = try Session.open(io, tmp.dir, gpa, id, "/work");
+    var resumed = try Session.open(io, harness.tmp.dir, gpa, id, "/work");
     defer resumed.deinit();
     try std.testing.expectEqualStrings("other/other-model", resumed.model().?);
 }
@@ -1669,7 +1638,6 @@ test "the cwd command reads the prompt again for a session prepared before its f
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
 
-    // As the web frontend does, before the first line is taken.
     try agent.prepare(&session);
     try std.testing.expect(try agent.take(terminal.emitter(), &session, "/cwd sub") == .ran);
 
@@ -1710,35 +1678,26 @@ test "the cwd command writes no session that has not been asked anything" {
 }
 
 test "the model command can move a session off a model that cannot be reached" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
-    defer session.deinit();
-    var setup = try TestSetup.init(gpa, "m");
-    defer setup.deinit();
-    var agent = try testAgent(io, gpa, setup, null);
-    defer agent.deinit();
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
 
     // A model neither the configuration nor the catalog names, so a turn for it has no endpoint to
     // be resolved to: the command that moves the session off it cannot be one that needs a target
     // itself.
-    try session.setModel("who-knows/m");
+    try harness.session.setModel("who-knows/m");
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     var terminal = testTerminal(.{ .out = &out.writer });
 
-    const asked = try agent.take(terminal.emitter(), &session, "/model");
+    const asked = try harness.agent.take(terminal.emitter(), &harness.session, "/model");
     try std.testing.expect(asked == .ran);
     try std.testing.expect(std.mem.find(u8, out.written(), "the model is who-knows/m") != null);
 
-    const moved = try agent.take(terminal.emitter(), &session, "/model test/m");
+    const moved = try harness.agent.take(terminal.emitter(), &harness.session, "/model test/m");
     try std.testing.expect(moved == .ran);
-    try std.testing.expectEqualStrings("test/m", session.model().?);
+    try std.testing.expectEqualStrings("test/m", harness.session.model().?);
 }
 
 test "the terminal shows a tool call the way a replay does" {
@@ -2237,8 +2196,7 @@ test "a turn that runs out of turns says so" {
     try harness.session.append(.{ .role = .user, .content = "first" });
     harness.setup.config.stored.max_turns = 2;
 
-    // A model that keeps calling a tool never reaches an answer, so the turn is the turn limit's to
-    // end.
+    // A model that keeps calling a tool never reaches an answer, so the turn limit ends the turn.
     var mock = try Mock.start("/chat/completions", 2, Mock.eventStream(
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"," ++
             "\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":" ++
