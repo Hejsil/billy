@@ -124,8 +124,10 @@ fn readKeys(ed: *LineEditor, header: []const u8, prompt: []const u8) !?[]const u
 
     while (true) {
         const key = try ed.nextKey();
-        // Asked again on every key, since the terminal can be resized while the line is edited.
-        ed.width = terminal_width.terminal(ed.io);
+        // The terminal can be resized while the line is edited, so its width is asked again when
+        // the keys read so far run out, which is when a redraw comes. Asking on every key would
+        // cost a paste two syscalls a byte.
+        if (ed.in_pos == ed.in_len) ed.width = terminal_width.terminal(ed.io);
         if (ed.width != ed.painted_width) {
             content_width = ed.contentWidth(columns(prompt));
             dirty = true;
