@@ -93,7 +93,6 @@ pub const SearchSpec = struct {
 };
 
 pub const FetchSpec = struct {
-    configured_path: []const u8 = "",
     own_url: bool = false,
     request: union(enum) {
         get,

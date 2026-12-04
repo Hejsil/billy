@@ -83,16 +83,10 @@ fn fetchBackend(tools: Tools, backend: web.Backend, url: []const u8) !web.Answer
     const descriptor = backend.provider.descriptor();
     const spec = descriptor.fetch orelse return error.NotAFetchProvider;
 
-    const base = if (spec.own_url)
+    const location = if (spec.own_url)
         url
     else
         backend.endpoint orelse descriptor.fetch_endpoint orelse return error.MissingFetchUrl;
-    const location = try web.address(
-        tools.gpa,
-        base,
-        if (!spec.own_url and descriptor.fetch_endpoint == null) spec.configured_path else "",
-    );
-    defer tools.gpa.free(location);
 
     var payload: ?[]const u8 = null;
     defer if (payload) |body| tools.gpa.free(body);
