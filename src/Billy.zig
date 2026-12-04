@@ -21,7 +21,8 @@ const Billy = @This();
 io: std.Io,
 gpa: std.mem.Allocator,
 arena: std.mem.Allocator,
-environ: *const std.process.Environ.Map,
+/// What a path shown to the user is shortened against.
+home: ?[]const u8,
 http_client: std.http.Client,
 
 dirs: Dirs,
@@ -60,7 +61,7 @@ pub fn open(init: std.process.Init) !Billy {
         .io = io,
         .gpa = init.gpa,
         .arena = arena,
-        .environ = environ,
+        .home = environ.get("HOME"),
         .http_client = .{ .allocator = init.gpa, .io = io },
         .dirs = dirs,
         .credentials = credentials,
@@ -205,7 +206,7 @@ pub fn run(billy: *Billy, out: Terminal.Writer, resuming: ?Resume) !void {
         .writer = out,
         .io = billy.io,
         .scratch = billy.gpa,
-        .home = billy.environ.get("HOME"),
+        .home = billy.home,
     };
     defer terminal.deinit();
 
@@ -292,7 +293,7 @@ pub fn serve(billy: *Billy, host: []const u8, port: u16) !void {
         .session_dir = billy.dirs.sessions,
         .http_client = &billy.http_client,
         .cwd = billy.cwd,
-        .home = billy.environ.get("HOME"),
+        .home = billy.home,
         .options = billy.options(),
     };
     return try server.serve(host, port);
