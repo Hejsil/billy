@@ -235,9 +235,7 @@ pub fn refresh(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) !Counts {
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer client.deinit();
 
-    var request = try client.request(.GET, try std.Uri.parse(source_url), .{
-        .headers = .{ .user_agent = .{ .override = http.user_agent } },
-    });
+    var request = try http.request(&client, .GET, source_url, .{});
     defer request.deinit();
     try request.sendBodiless();
 

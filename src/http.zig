@@ -4,6 +4,18 @@ const std = @import("std");
 
 pub const user_agent = "billy/1.0";
 
+/// Every request is named as billy: providers rate-limit or block the library's generic name.
+pub fn request(
+    client: *std.http.Client,
+    method: std.http.Method,
+    location: []const u8,
+    options: std.http.Client.RequestOptions,
+) !std.http.Client.Request {
+    var named = options;
+    named.headers.user_agent = .{ .override = user_agent };
+    return client.request(method, try std.Uri.parse(location), named);
+}
+
 /// zstd's decoder asserts room for a block past its window, which std's `minBufferCapacity` omits.
 pub fn decompressBuffer(gpa: std.mem.Allocator, encoding: std.http.ContentEncoding) ![]u8 {
     return switch (encoding) {
@@ -22,9 +34,7 @@ pub fn readBody(gpa: std.mem.Allocator, response: *std.http.Client.Response) ![]
     errdefer body.deinit();
 
     var transfer_buffer: [64]u8 = undefined;
-    // `readerDecompressing` fills this in before anything is read from it, which is what its
-    // `*Decompress` argument is for; there is no value to give it first, and `.none` wants a reader
-    // that does not exist yet.
+    // `readerDecompressing` fills this in before any read; there is no value to give it first.
     // zlinter-disable-next-line no_unsafe_undefined - filled in before it is read
     var decompress: std.http.Decompress = undefined;
     const reader = response.readerDecompressing(&transfer_buffer, &decompress, decompress_buffer);

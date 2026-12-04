@@ -224,7 +224,7 @@ pub fn request(
     headers: []const std.http.Header,
     what: []const u8,
 ) !Answer {
-    var req = try http_client.request(method, try std.Uri.parse(location), .{
+    var req = try http.request(http_client, method, location, .{
         .headers = .{
             .content_type = if (payload) |_| .{ .override = "application/json" } else .default,
         },

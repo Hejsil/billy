@@ -4,6 +4,7 @@ const std = @import("std");
 
 const Credentials = @import("../../Credentials.zig");
 const Health = @import("../../Health.zig");
+const http = @import("../../http.zig");
 const Mock = @import("../../Mock.zig");
 const Tools = @import("../../Tools.zig");
 const web = @import("../web.zig");
@@ -299,6 +300,7 @@ test "brave is asked for no more results than billy allows any backend" {
 
     try std.testing.expectEqualStrings("/search?q=zig&count=20", mock.targets.items[0]);
     try std.testing.expectEqualStrings("application/json", mock.header("accept").?);
+    try std.testing.expectEqualStrings(http.user_agent, mock.header("user-agent").?);
 }
 
 test "each provider is asked the way its table says" {

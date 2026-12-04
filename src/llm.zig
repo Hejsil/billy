@@ -148,17 +148,13 @@ pub const Client = struct {
             .{ .name = "x-opencode-session", .value = session_id },
         };
 
-        var req = try client.http.request(.POST, try std.Uri.parse(client.url), .{
+        var req = try http.request(client.http, .POST, client.url, .{
             // A redirect after a request has been sent cannot be followed without sending it again,
             // so the redirect is handed back as the response.
             .redirect_behavior = .unhandled,
             .headers = .{
                 .content_type = .{ .override = "application/json" },
                 .authorization = .{ .override = authorization },
-                // Named rather than left to the HTTP client's own, which is the library's name; a
-                // provider that rate-limits or blocks generic SDK traffic has nothing to go on
-                // otherwise.
-                .user_agent = .{ .override = http.user_agent },
             },
             .extra_headers = &extra_headers,
         });
