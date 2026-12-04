@@ -266,8 +266,8 @@ pub fn unreachableModel(buffer: []u8, err: anyerror, choice: []const u8) []const
     };
 }
 
-/// The client a request in `session` is sent with: the address of its model's completions endpoint,
-/// the key stored for the provider that serves it, and the model to ask for.
+/// The client a request in `session` is sent with: its endpoint, its key and its model. It holds
+/// until the next call, which reuses the memory its strings are in.
 fn clientFor(agent: *Agent, session: *Session) !llm.Client {
     const choice = session.modelChoice(agent.config.stored.model);
     if (session.model() == null)
@@ -276,6 +276,7 @@ fn clientFor(agent: *Agent, session: *Session) !llm.Client {
     const halves = models.Choice{ .text = choice };
     const base_url = baseUrlOf(agent.config.stored.providers, agent.catalog, halves.provider()) orelse
         return error.UnknownProvider;
+    _ = agent.target_state.reset(.retain_capacity);
     const arena = agent.target_state.allocator();
 
     return .{
