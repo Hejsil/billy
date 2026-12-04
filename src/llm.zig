@@ -666,11 +666,8 @@ test "a request names billy and carries the session it belongs to" {
 
     try mock.await();
 
-    var found = std.StringHashMap([]const u8).init(gpa);
-    defer found.deinit();
-    for (mock.headers.items) |header| try found.put(header.name, header.value);
-    try std.testing.expectEqualStrings(http.user_agent, found.get("user-agent").?);
-    try std.testing.expectEqualStrings("01ABC", found.get("x-opencode-session").?);
+    try std.testing.expectEqualStrings(http.user_agent, mock.header("user-agent").?);
+    try std.testing.expectEqualStrings("01ABC", mock.header("x-opencode-session").?);
 }
 
 test "a streamed reply is read a delta at a time" {
