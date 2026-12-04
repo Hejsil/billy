@@ -258,8 +258,6 @@ fn isEventStream(content_type: ?[]const u8) bool {
     return std.ascii.eqlIgnoreCase(std.mem.trim(u8, value[0..end], " \t"), "text/event-stream");
 }
 
-const zstd_window_len = std.compress.zstd.default_window_len + std.compress.zstd.block_size_max;
-
 pub const Stream = struct {
     gpa: std.mem.Allocator,
     request: std.http.Client.Request,
@@ -297,12 +295,7 @@ pub const Stream = struct {
         decompress: std.http.Decompress = undefined,
 
         fn init(gpa: std.mem.Allocator, content_encoding: std.http.ContentEncoding) !Buffers {
-            return .{ .decompress_buffer = switch (content_encoding) {
-                .identity => &.{},
-                .zstd => try gpa.alloc(u8, zstd_window_len),
-                .deflate, .gzip => try gpa.alloc(u8, std.compress.flate.max_window_len),
-                .compress => return error.UnsupportedCompressionMethod,
-            } };
+            return .{ .decompress_buffer = try http.decompressBuffer(gpa, content_encoding) };
         }
 
         fn deinit(buffers: *Buffers, gpa: std.mem.Allocator) void {

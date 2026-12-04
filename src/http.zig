@@ -4,13 +4,18 @@ const std = @import("std");
 
 pub const user_agent = "billy/1.0";
 
-pub fn readBody(gpa: std.mem.Allocator, response: *std.http.Client.Response) ![]u8 {
-    const decompress_buffer: []u8 = switch (response.head.content_encoding) {
+/// zstd's decoder asserts room for a block past its window, which std's `minBufferCapacity` omits.
+pub fn decompressBuffer(gpa: std.mem.Allocator, encoding: std.http.ContentEncoding) ![]u8 {
+    return switch (encoding) {
         .identity => &.{},
-        .zstd => try gpa.alloc(u8, std.compress.zstd.default_window_len),
+        .zstd => try gpa.alloc(u8, std.compress.zstd.default_window_len + std.compress.zstd.block_size_max),
         .deflate, .gzip => try gpa.alloc(u8, std.compress.flate.max_window_len),
-        .compress => return error.UnsupportedCompressionMethod,
+        .compress => error.UnsupportedCompressionMethod,
     };
+}
+
+pub fn readBody(gpa: std.mem.Allocator, response: *std.http.Client.Response) ![]u8 {
+    const decompress_buffer = try decompressBuffer(gpa, response.head.content_encoding);
     defer gpa.free(decompress_buffer);
 
     var body: std.Io.Writer.Allocating = .init(gpa);
