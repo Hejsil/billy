@@ -400,9 +400,9 @@ fn changeCwd(agent: *Agent, emitter: *Emitter, session: *Session, asked: ?[]cons
     agent.tools.dir = moved;
     try session.setCwd(path);
 
-    // A session that has been asked something carries a prompt read from the directory it worked in
-    // then, so that is read again -- which writes the session out, the move with it.
-    if (session.messages.items.len > 0) agent.refresh(session);
+    // A session with a prompt read it from the directory it worked in, so it is read again, which
+    // also writes out the move. A web session has one before its first message.
+    if (session.systemPrompt() != null) agent.refresh(session);
 
     return emitter.show(.{ .notice = std.mem.print(
         &notice,
@@ -1642,6 +1642,39 @@ test "the cwd command moves the session, its tools and its prompt" {
     try std.testing.expect(missing == .ran);
     try std.testing.expectEqualStrings(sub, session.cwd());
     try std.testing.expect(std.mem.find(u8, out.written(), "cannot work in nowhere") != null);
+}
+
+test "the cwd command reads the prompt again for a session prepared before its first message" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, ".git");
+    try tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "ROOT RULES" });
+    try tmp.dir.createDirPath(io, "sub");
+    try tmp.dir.writeFile(io, .{ .sub_path = "sub/AGENTS.md", .data = "SUB RULES" });
+
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var session = try Session.open(io, tmp.dir, gpa, null, root);
+    defer session.deinit();
+    var setup = try TestSetup.init(gpa, "m");
+    defer setup.deinit();
+    var agent = try testAgentIn(io, gpa, setup, root, null);
+    defer agent.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var terminal = testTerminal(.{ .out = &out.writer });
+
+    // As the web frontend does, before the first line is taken.
+    try agent.prepare(&session);
+    try std.testing.expect(try agent.take(terminal.emitter(), &session, "/cwd sub") == .ran);
+
+    try std.testing.expect(std.mem.find(u8, session.systemPrompt().?, "SUB RULES") != null);
+    try std.testing.expect(std.mem.find(u8, session.systemPrompt().?, "ROOT RULES") == null);
 }
 
 test "the cwd command writes no session that has not been asked anything" {
