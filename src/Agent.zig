@@ -431,7 +431,6 @@ pub fn ask(agent: *Agent, emitter: *Emitter, session: *Session, text: []const u8
     var client = (try agent.resolvedClient(emitter, session)) orelse return;
 
     const first_turn = session.messages.items.len == 0;
-    _ = try nameFromPrompt(session, text);
 
     try session.append(.{ .role = .user, .content = text });
     try emitter.show(.{ .prompt = text });
