@@ -39,8 +39,7 @@ pub fn decodeEntity(gpa: std.mem.Allocator, text: []const u8, value: *std.ArrayL
     if (entity[0].codepoints[1] != 0) try appendCodepoint(value, gpa, @intCast(entity[0].codepoints[1]));
 }
 
-/// Appends `codepoint` to `value` as UTF-8, or the replacement character when it is not one that
-/// may appear in text.
+/// Appends `codepoint` to `value` as UTF-8, or U+FFFD when it may not appear in text.
 pub fn appendCodepoint(value: *std.ArrayList(u8), gpa: std.mem.Allocator, codepoint: u21) !void {
     var buffer: [4]u8 = undefined;
     const encoded = std.unicode.utf8Encode(codepoint, &buffer) catch
@@ -53,48 +52,21 @@ pub fn parser(T: type) c.MD_PARSER {
     return .{
         .abi_version = 0,
         .flags = flags,
-        .enter_block = enterBlock(T),
-        .leave_block = leaveBlock(T),
-        .enter_span = enterSpan(T),
-        .leave_span = leaveSpan(T),
+        .enter_block = hook(T, "enterBlock", c.MD_BLOCKTYPE),
+        .leave_block = hook(T, "leaveBlock", c.MD_BLOCKTYPE),
+        .enter_span = hook(T, "enterSpan", c.MD_SPANTYPE),
+        .leave_span = hook(T, "leaveSpan", c.MD_SPANTYPE),
         .text = writeText(T),
         .debug_log = null,
         .syntax = null,
     };
 }
 
-fn enterBlock(T: type) *const fn (c.MD_BLOCKTYPE, ?*anyopaque, ?*anyopaque) callconv(.c) c_int {
+fn hook(T: type, comptime method: []const u8, Kind: type) *const fn (Kind, ?*anyopaque, ?*anyopaque) callconv(.c) c_int {
     return struct {
-        fn callback(block_type: c.MD_BLOCKTYPE, detail: ?*anyopaque, userdata: ?*anyopaque) callconv(.c) c_int {
+        fn callback(kind: Kind, detail: ?*anyopaque, userdata: ?*anyopaque) callconv(.c) c_int {
             const renderer: *T = @ptrCast(@alignCast(userdata.?));
-            return @intFromBool(!renderer.enterBlock(block_type, detail));
-        }
-    }.callback;
-}
-
-fn leaveBlock(T: type) *const fn (c.MD_BLOCKTYPE, ?*anyopaque, ?*anyopaque) callconv(.c) c_int {
-    return struct {
-        fn callback(block_type: c.MD_BLOCKTYPE, detail: ?*anyopaque, userdata: ?*anyopaque) callconv(.c) c_int {
-            const renderer: *T = @ptrCast(@alignCast(userdata.?));
-            return @intFromBool(!renderer.leaveBlock(block_type, detail));
-        }
-    }.callback;
-}
-
-fn enterSpan(T: type) *const fn (c.MD_SPANTYPE, ?*anyopaque, ?*anyopaque) callconv(.c) c_int {
-    return struct {
-        fn callback(span_type: c.MD_SPANTYPE, detail: ?*anyopaque, userdata: ?*anyopaque) callconv(.c) c_int {
-            const renderer: *T = @ptrCast(@alignCast(userdata.?));
-            return @intFromBool(!renderer.enterSpan(span_type, detail));
-        }
-    }.callback;
-}
-
-fn leaveSpan(T: type) *const fn (c.MD_SPANTYPE, ?*anyopaque, ?*anyopaque) callconv(.c) c_int {
-    return struct {
-        fn callback(span_type: c.MD_SPANTYPE, detail: ?*anyopaque, userdata: ?*anyopaque) callconv(.c) c_int {
-            const renderer: *T = @ptrCast(@alignCast(userdata.?));
-            return @intFromBool(!renderer.leaveSpan(span_type, detail));
+            return @intFromBool(!@field(T, method)(renderer, kind, detail));
         }
     }.callback;
 }
