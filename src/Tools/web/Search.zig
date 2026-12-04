@@ -394,7 +394,7 @@ test "a search with no backend named says one is not configured" {
 
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    const tools = Tools.init(io, .cwd(), gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    const tools = Tools.init(io, .cwd(), gpa, &http_client, Tools.test_settings);
     try run(.{ .query = "zig lang" }, tools, &out.writer);
     try std.testing.expectEqualStrings(
         "error: no search backend is configured; add one to tools.web_search.providers",

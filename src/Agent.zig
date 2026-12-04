@@ -1750,7 +1750,7 @@ test "the terminal shows a tool call the way a replay does" {
 
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
-    var tools = Tools.init(io, std.Io.Dir.cwd(), gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    var tools = Tools.init(io, std.Io.Dir.cwd(), gpa, &http_client, Tools.test_settings);
 
     const call: llm.ToolCall = .{ .id = "1", .function = .{
         .name = "bash",

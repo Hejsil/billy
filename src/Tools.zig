@@ -54,6 +54,9 @@ pub const Settings = struct {
     keys: *const Credentials,
 };
 
+/// What a test runs the tools with when it asks nothing particular of them.
+pub const test_settings: Settings = .{ .bash_timeout_s = 120, .keys = &Credentials.empty };
+
 pub fn init(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, http: *std.http.Client, settings: Settings) Tools {
     return .{ .io = io, .dir = dir, .gpa = gpa, .http = http, .settings = settings };
 }
@@ -622,7 +625,7 @@ test "the tools work in the directory they are given, wherever billy runs" {
 
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
-    var tools = Tools.init(io, work, gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    var tools = Tools.init(io, work, gpa, &http_client, test_settings);
 
     var sink: std.Io.Writer.Discarding = .init("");
     _ = try runCall(arena, &tools, .{ .id = "1", .function = .{
@@ -654,7 +657,7 @@ test "a file a tool replaces keeps the permissions it had" {
 
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
-    var tools = Tools.init(io, tmp.dir, gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    var tools = Tools.init(io, tmp.dir, gpa, &http_client, test_settings);
 
     // A file of the user's with a mode of its own, which is what a script is.
     try tmp.dir.writeFile(io, .{ .sub_path = "run.sh", .data = "#!/bin/sh\necho one\n" });
@@ -759,7 +762,7 @@ test "a result longer than the cap is cut and says what it lost" {
 
     var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http_client.deinit();
-    var tools = Tools.init(io, tmp.dir, gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    var tools = Tools.init(io, tmp.dir, gpa, &http_client, test_settings);
 
     var result: std.Io.Writer.Allocating = .init(gpa);
     defer result.deinit();

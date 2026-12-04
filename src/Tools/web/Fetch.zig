@@ -138,7 +138,7 @@ fn expectFetch(mock: *Mock, case: Case) !void {
 
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    const tools = Tools.init(io, .cwd(), gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    const tools = Tools.init(io, .cwd(), gpa, &http_client, Tools.test_settings);
     const fetch: Fetch = .{ .url = case.url };
     try fetch.ask(tools, &.{backend}, &out.writer);
     try mock.await();
@@ -376,7 +376,7 @@ test "a url neither a backend nor a direct read could reach is a failed call" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     const fetch: Fetch = .{ .url = closed_port_url };
-    const tools = Tools.init(io, .cwd(), gpa, &http_client, .{ .bash_timeout_s = 120, .keys = &Credentials.empty });
+    const tools = Tools.init(io, .cwd(), gpa, &http_client, Tools.test_settings);
     try fetch.ask(tools, backends, &out.writer);
     try mock.await();
 
