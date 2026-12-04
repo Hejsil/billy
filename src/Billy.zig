@@ -235,12 +235,12 @@ fn resumeId(billy: *Billy, resuming: ?Resume) !?[]const u8 {
 
 fn ensureCatalog(billy: *Billy) void {
     if (billy.catalog.providers.items.len > 0) return;
-    billy.catalog = models.ensure(billy.io, billy.gpa, billy.dirs.cache);
+    billy.catalog = models.ensure(billy.io, billy.gpa, &billy.http_client, billy.dirs.cache);
 }
 
 pub fn showModels(billy: *Billy, out: Terminal.Writer, refresh: bool) !void {
     if (refresh) {
-        _ = models.refresh(billy.io, billy.gpa, billy.dirs.cache) catch |err| {
+        _ = models.refresh(billy.io, billy.gpa, &billy.http_client, billy.dirs.cache) catch |err| {
             std.log.err("cannot refresh the model catalog: {t}", .{err});
             return report.Reported;
         };

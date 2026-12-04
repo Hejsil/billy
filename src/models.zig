@@ -192,16 +192,16 @@ fn fileBlocks(catalog: *Catalog) [3][]u8 {
 }
 
 /// Reads the cached catalog, fetching one first when there is none or the one there cannot be used.
-pub fn ensure(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) Catalog {
+pub fn ensure(io: std.Io, gpa: std.mem.Allocator, client: *std.http.Client, dir: std.Io.Dir) Catalog {
     return load(io, gpa, dir) catch |err| switch (err) {
         error.FileNotFound => {
             std.log.info("fetching the model catalog", .{});
-            return fetchThenLoad(io, gpa, dir);
+            return fetchThenLoad(io, gpa, client, dir);
         },
         // A half-written or other-version file would blind the run, so it is fetched again.
         error.CorruptCatalog, error.UnsupportedCatalogVersion => {
             std.log.warn("the model catalog cannot be used ({t}); fetching it again", .{err});
-            return fetchThenLoad(io, gpa, dir);
+            return fetchThenLoad(io, gpa, client, dir);
         },
         // Nothing about a directory billy cannot read is made better by fetching.
         else => {
@@ -211,8 +211,8 @@ pub fn ensure(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) Catalog {
     };
 }
 
-fn fetchThenLoad(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) Catalog {
-    _ = refresh(io, gpa, dir) catch |err| {
+fn fetchThenLoad(io: std.Io, gpa: std.mem.Allocator, client: *std.http.Client, dir: std.Io.Dir) Catalog {
+    _ = refresh(io, gpa, client, dir) catch |err| {
         std.log.warn("could not fetch the model catalog: {t}", .{err});
         return .{};
     };
@@ -224,11 +224,8 @@ fn fetchThenLoad(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) Catalog {
 
 pub const Counts = struct { providers: usize, models: usize };
 
-pub fn refresh(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir) !Counts {
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer client.deinit();
-
-    var request = try http.request(&client, .GET, source_url, .{});
+pub fn refresh(io: std.Io, gpa: std.mem.Allocator, client: *std.http.Client, dir: std.Io.Dir) !Counts {
+    var request = try http.request(client, .GET, source_url, .{});
     defer request.deinit();
     try request.sendBodiless();
 
