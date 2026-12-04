@@ -17,6 +17,7 @@ text: std.ArrayList(u8) = .empty,
 finished: usize = 0,
 /// What the block being written took of the screen, which is what has to be taken back.
 drawn: ?terminal_width.Laid = null,
+drawn_width: usize = 0,
 drawn_text: std.ArrayList(u8) = .empty,
 
 pub fn open(gpa: std.mem.Allocator, writer: Writer) Answer {
@@ -87,6 +88,7 @@ fn draw(self: *Answer, text: []const u8, width: usize) !void {
     self.drawn_text.clearRetainingCapacity();
     try self.drawn_text.appendSlice(self.gpa, text);
     self.drawn = try terminal_width.wrap(text, self.writer.out, width);
+    self.drawn_width = width;
 }
 
 /// Takes back the block that was being written, before what it says now is written.
@@ -95,7 +97,10 @@ fn undo(self: *Answer, width: usize) !void {
     self.drawn = null;
     // The terminal re-wraps what it holds when it is resized, so the block is as many rows up as its
     // text takes now; but it cannot join the lines billy broke, so it is at least where it was drawn.
-    const rows = @max(drawn.rows, try terminal_width.rows(self.drawn_text.items, width));
+    const rows = if (width == self.drawn_width)
+        drawn.rows
+    else
+        @max(drawn.rows, try terminal_width.rows(self.drawn_text.items, width));
     if (rows > 0) try self.writer.print("\x1b[{d}A", .{rows});
     try self.writer.write("\r\x1b[0J");
 }
