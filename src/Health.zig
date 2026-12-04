@@ -27,7 +27,7 @@ pub fn skips(self: *Health, name: []const u8, now_ms: i64) bool {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
 
-    const wait = self.lookup(name) orelse return false;
+    const wait = self.waits.getPtr(name) orelse return false;
     return wait.until_ms > now_ms;
 }
 
@@ -47,7 +47,7 @@ pub fn clear(self: *Health, name: []const u8) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
 
-    const wait = self.lookup(name) orelse return;
+    const wait = self.waits.getPtr(name) orelse return;
     wait.* = .{};
 }
 
@@ -63,17 +63,16 @@ pub fn recordAnswer(health: ?*Health, name: []const u8) void {
     (health orelse return).clear(name);
 }
 
-fn lookup(self: *Health, name: []const u8) ?*Wait {
-    return self.waits.getPtr(name);
-}
-
 fn add(self: *Health, name: []const u8) !*Wait {
-    if (self.waits.getPtr(name)) |wait| return wait;
-
-    const owned = try self.gpa.dupe(u8, name);
-    errdefer self.gpa.free(owned);
-    try self.waits.putNoClobber(self.gpa, owned, .{});
-    return self.waits.getPtr(owned).?;
+    const entry = try self.waits.getOrPut(self.gpa, name);
+    if (entry.found_existing) return entry.value_ptr;
+    // The key is `name` until it is copied, which is borrowed from the caller.
+    entry.key_ptr.* = self.gpa.dupe(u8, name) catch |err| {
+        self.waits.removeByPtr(entry.key_ptr);
+        return err;
+    };
+    entry.value_ptr.* = .{};
+    return entry.value_ptr;
 }
 
 fn waitFor(failures: u32) i64 {
