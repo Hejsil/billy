@@ -676,20 +676,21 @@ pub const Named = struct {
 };
 
 pub fn freeList(names: []Named, gpa: std.mem.Allocator) void {
+    freeNames(names, gpa);
+    gpa.free(names);
+}
+
+fn freeNames(names: []const Named, gpa: std.mem.Allocator) void {
     for (names) |made| {
         gpa.free(made.id);
         gpa.free(made.title);
     }
-    gpa.free(names);
 }
 
 fn listIn(dir: std.Io.Dir, io: std.Io, gpa: std.mem.Allocator) ![]Named {
     var names: std.ArrayList(Named) = .empty;
     errdefer {
-        for (names.items) |made| {
-            gpa.free(made.id);
-            gpa.free(made.title);
-        }
+        freeNames(names.items, gpa);
         names.deinit(gpa);
     }
     var written: std.ArrayList(i64) = .empty;
