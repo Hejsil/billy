@@ -146,3 +146,24 @@ test "a file that cannot be read is the call's failure, not the run's" {
     try std.testing.expect(std.mem.startsWith(u8, out.written(), "error: cannot read missing.txt: "));
     try std.testing.expect(std.mem.find(u8, out.written(), "FileNotFound") != null);
 }
+
+test "a file outside the working directory is read by its absolute path" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "work");
+    try tmp.dir.writeFile(io, .{ .sub_path = test_file, .data = "outside\n" });
+    const path = try tmp.dir.realPathFileAlloc(io, test_file, gpa);
+    defer gpa.free(path);
+
+    var work = try tmp.dir.openDir(io, "work", .{});
+    defer work.close(io);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const tools = Tools.init(io, work, gpa, undefined, Tools.test_settings);
+    try (Read{ .path = path }).run(tools, &out.writer);
+    try std.testing.expectEqualStrings("1: outside\n", out.written());
+}

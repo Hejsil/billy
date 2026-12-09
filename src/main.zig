@@ -569,6 +569,7 @@ test {
     _ = @import("diff.zig");
     _ = @import("fmt.zig");
     _ = @import("html.zig");
+    _ = @import("Skills.zig");
     _ = @import("http.zig");
     _ = @import("llm.zig");
     _ = @import("models.zig");

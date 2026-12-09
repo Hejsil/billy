@@ -166,6 +166,7 @@ fn options(billy: *Billy) Agent.Options {
             .keys = &billy.credentials,
         },
         .instructions = billy.dirs.config,
+        .home = billy.home,
     };
 }
 

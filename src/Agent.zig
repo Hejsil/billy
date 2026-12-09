@@ -8,6 +8,7 @@ const Mock = @import("Mock.zig");
 const models = @import("models.zig");
 const report = @import("report.zig");
 const Session = @import("Session.zig");
+const Skills = @import("Skills.zig");
 const Terminal = @import("Terminal.zig");
 const Tools = @import("Tools.zig");
 
@@ -48,6 +49,8 @@ pub const Options = struct {
     catalog: *const models.Catalog,
     tools: Tools.Settings,
     instructions: ?std.Io.Dir = null,
+    /// The user's home, where skills shared with other coding agents are kept.
+    home: ?[]const u8 = null,
 };
 
 /// One unit of what a run shows: the pieces a conversation is made of, in the order they happened.
@@ -131,29 +134,97 @@ fn instructionsIn(
 }
 
 fn projectInstructions(io: std.Io, out: *std.Io.Writer, dir: std.Io.Dir) !bool {
-    var current = dir;
-    var owned = false;
-    defer if (owned) current.close(io);
-
-    while (true) {
+    var ancestors: Ancestors = .{ .io = io, .current = dir };
+    defer ancestors.deinit();
+    while (try ancestors.next()) |current| {
         if (try instructionsIn(io, out, current, &instruction_files, "The project's"))
             return true;
-        if (holds(io, current, ".git")) return false;
+    }
+    return false;
+}
+
+/// The directories from `current` up to the repository root, or the filesystem's, nearest first.
+const Ancestors = struct {
+    io: std.Io,
+    current: std.Io.Dir,
+    owned: bool = false,
+    started: bool = false,
+
+    fn next(ancestors: *Ancestors) !?std.Io.Dir {
+        const io = ancestors.io;
+        if (!ancestors.started) {
+            ancestors.started = true;
+            return ancestors.current;
+        }
+        if (holds(io, ancestors.current, ".git"))
+            return null;
 
         // The parent is opened rather than derived from a path, so the walk keeps no path string
         // and follows the filesystem's own notion of a parent.
-        const parent = current.openDir(io, "..", .{}) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => return false,
+        const parent = ancestors.current.openDir(io, "..", .{}) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return null,
             else => return err,
         };
-        if (sameDir(io, current, parent)) {
+        if (sameDir(io, ancestors.current, parent)) {
             parent.close(io);
-            return false;
+            return null;
         }
-        if (owned) current.close(io);
-        current = parent;
-        owned = true;
+        if (ancestors.owned)
+            ancestors.current.close(io);
+
+        ancestors.current = parent;
+        ancestors.owned = true;
+        return parent;
     }
+
+    fn deinit(ancestors: *Ancestors) void {
+        if (ancestors.owned)
+            ancestors.current.close(ancestors.io);
+    }
+};
+
+/// Billy's own folder, the one coding agents share, then Claude Code's, so others' skills are found.
+const project_skill_dirs = [_][]const u8{ ".billy/skills", ".agents/skills", ".claude/skills" };
+
+const home_skill_dirs = [_][]const u8{ ".agents/skills", ".claude/skills" };
+
+/// Where the prompt's instructions and skills are read from.
+const Sources = struct {
+    project: std.Io.Dir,
+    config: ?std.Io.Dir = null,
+    home: ?[]const u8 = null,
+};
+
+fn sourcesOf(agent: *const Agent) Sources {
+    return .{ .project = agent.tools.dir, .config = agent.instructions, .home = agent.home };
+}
+
+/// Lists the project's skills, nearest first, then the user's for billy, then those in their home.
+fn writeSkills(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer, sources: Sources) !void {
+    var skills: Skills = .{};
+    defer skills.deinit(gpa);
+
+    var ancestors: Ancestors = .{ .io = io, .current = sources.project };
+    defer ancestors.deinit();
+    while (try ancestors.next()) |current| {
+        for (project_skill_dirs) |sub_path|
+            try skills.addFrom(io, gpa, current, sub_path);
+    }
+
+    if (sources.config) |config_dir|
+        try skills.addFrom(io, gpa, config_dir, "skills");
+
+    if (sources.home) |home| {
+        var home_dir = std.Io.Dir.openDirAbsolute(io, home, .{}) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return skills.write(out),
+            else => return err,
+        };
+        defer home_dir.close(io);
+
+        for (home_skill_dirs) |sub_path|
+            try skills.addFrom(io, gpa, home_dir, sub_path);
+    }
+    try skills.write(out);
 }
 
 fn globalInstructions(io: std.Io, out: *std.Io.Writer, dir: std.Io.Dir) !bool {
@@ -179,6 +250,7 @@ credentials: *const Credentials,
 http: *std.http.Client,
 target_state: std.heap.ArenaAllocator,
 instructions: ?std.Io.Dir = null,
+home: ?[]const u8 = null,
 tools: Tools,
 
 pub fn init(
@@ -205,6 +277,7 @@ pub fn init(
         .http = http_client,
         .target_state = std.heap.ArenaAllocator.init(gpa),
         .instructions = options.instructions,
+        .home = options.home,
         .tools = tools,
     };
 }
@@ -216,7 +289,7 @@ pub fn deinit(agent: *Agent) void {
 
 pub fn prepare(agent: *Agent, session: *Session) !void {
     if (session.messages.items.len == 0 and session.systemPrompt() == null) {
-        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.tools.dir, agent.instructions);
+        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf());
         defer agent.gpa.free(prompt_text);
         try session.setSystemPrompt(prompt_text);
     }
@@ -693,13 +766,16 @@ const base_prompt =
     \\how code works.
 ;
 
-fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, user_dir: ?std.Io.Dir) ![]u8 {
+fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
     var text: std.Io.Writer.Allocating = .init(gpa);
     errdefer text.deinit();
 
     try text.writer.writeAll(base_prompt);
-    if (user_dir) |config_dir| _ = try globalInstructions(io, &text.writer, config_dir);
-    _ = try projectInstructions(io, &text.writer, dir);
+    if (sources.config) |config_dir|
+        _ = try globalInstructions(io, &text.writer, config_dir);
+    _ = try projectInstructions(io, &text.writer, sources.project);
+
+    try writeSkills(io, gpa, &text.writer, sources);
     return text.toOwnedSlice();
 }
 
@@ -708,12 +784,7 @@ fn refreshLead(
     definitions: []const Session.Definition,
     session: *Session,
 ) !void {
-    const prompt_text = try leadPrompt(
-        agent.io,
-        agent.gpa,
-        agent.tools.dir,
-        agent.instructions,
-    );
+    const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf());
     defer agent.gpa.free(prompt_text);
     try session.setSystemPrompt(prompt_text);
     try session.setTools(definitions);
@@ -1088,6 +1159,66 @@ test "the user's instructions are read from the directory alone, not above it" {
     try expectNoInstructions(globalInstructions, nested);
 }
 
+fn writeTestSkill(dir: std.Io.Dir, folder: []const u8, name: []const u8, description: []const u8) !void {
+    const io = std.testing.io;
+
+    var buffer: [256]u8 = undefined;
+    const path = try std.mem.print(&buffer, "{s}/{s}", .{ folder, name });
+
+    var skill_dir = try dir.createDirPathOpen(io, path, .{});
+    defer skill_dir.close(io);
+
+    const text = try std.mem.print(&buffer, "---\nname: {s}\ndescription: {s}\n---\n", .{
+        name, description,
+    });
+    try skill_dir.writeFile(io, .{ .sub_path = "SKILL.md", .data = text });
+}
+
+test "skills are found in the project, then billy's configuration, then the home" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, ".git");
+
+    try writeTestSkill(tmp.dir, ".claude/skills", "pdf", "Root.");
+    try writeTestSkill(tmp.dir, "app/.billy/skills", "pdf", "Billy's.");
+    try writeTestSkill(tmp.dir, "app/.agents/skills", "pdf", "Shared.");
+    try writeTestSkill(tmp.dir, "config/skills", "zip", "Configured.");
+    try writeTestSkill(tmp.dir, "home/.agents/skills", "zip", "Home's.");
+    try writeTestSkill(tmp.dir, "home/.agents/skills", "sql", "Shared at home.");
+    try writeTestSkill(tmp.dir, "home/.claude/skills", "sql", "Claude's at home.");
+    try writeTestSkill(tmp.dir, "home/.claude/skills", "csv", "Claude's.");
+
+    var app = try tmp.dir.openDir(io, "app", .{});
+    defer app.close(io);
+    var config = try tmp.dir.openDir(io, "config", .{});
+    defer config.close(io);
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const home = try std.Io.Dir.path.join(gpa, &.{ root, "home" });
+    defer gpa.free(home);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try writeSkills(io, gpa, &out.writer, .{ .project = app, .config = config, .home = home });
+
+    var expected: std.Io.Writer.Allocating = .init(gpa);
+    defer expected.deinit();
+    for ([_][3][]const u8{
+        .{ "csv", "Claude's.", "home/.claude/skills" },
+        .{ "pdf", "Billy's.", "app/.billy/skills" },
+        .{ "sql", "Shared at home.", "home/.agents/skills" },
+        .{ "zip", "Configured.", "config/skills" },
+    }) |skill| {
+        try expected.writer.print("\n- {s}: {s} ({s}/{s}/{s}/SKILL.md)", .{
+            skill[0], skill[1], root, skill[2], skill[0],
+        });
+    }
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), expected.written()));
+}
+
 test "a user's instructions file that is missing or empty is not used" {
     const io = std.testing.io;
 
@@ -1134,14 +1265,14 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
     try project.dir.createDirPath(io, ".git");
 
     {
-        const text = try leadPrompt(io, gpa, project.dir, config.dir);
+        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
         defer gpa.free(text);
         try std.testing.expectEqualStrings(base_prompt, text);
     }
 
     try config.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "USER RULES" });
     {
-        const text = try leadPrompt(io, gpa, project.dir, config.dir);
+        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
         defer gpa.free(text);
         const expected = try gpa.print("{s}\n\nThe user's instructions follow, read from AGENTS.md.\n\nUSER RULES", .{base_prompt});
         defer gpa.free(expected);
@@ -1150,7 +1281,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try project.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "PROJECT RULES" });
     {
-        const text = try leadPrompt(io, gpa, project.dir, config.dir);
+        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
         defer gpa.free(text);
         const user = std.mem.find(u8, text, "USER RULES") orelse return error.TestUnexpectedResult;
         const local = std.mem.find(u8, text, "PROJECT RULES") orelse return error.TestUnexpectedResult;
@@ -1160,7 +1291,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try config.dir.deleteFile(io, "AGENTS.md");
     {
-        const text = try leadPrompt(io, gpa, project.dir, null);
+        const text = try leadPrompt(io, gpa, .{ .project = project.dir });
         defer gpa.free(text);
         try std.testing.expect(std.mem.find(u8, text, "PROJECT RULES") != null);
         try std.testing.expect(std.mem.find(u8, text, "USER RULES") == null);
