@@ -1,4 +1,5 @@
 //! The agent loop: ask the model, run the tools it asks for, and repeat until it answers with text.
+const builtin = @import("builtin");
 const std = @import("std");
 
 const Config = @import("Config.zig");
@@ -789,6 +790,7 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources, now: u64) ![
 
     try text.writer.writeAll(base_prompt);
     try writeDate(&text.writer, now);
+    try text.writer.print(platform_line, .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
     try writePlaces(io, &text.writer, sources);
     if (sources.config) |config_dir|
         _ = try globalInstructions(io, &text.writer, config_dir);
@@ -840,6 +842,8 @@ fn scratchPath(buffer: []u8, session_id: []const u8, project_path: []const u8) ?
 }
 
 const date_line = "\n\nToday is {d:0>4}-{d:0>2}-{d:0>2} (UTC).";
+
+const platform_line = "\n\nYou work on {s} ({s}).";
 
 const work_dir_line = "\n\nYou work in {s}: a relative path is read from there, and a new file goes there unless " ++
     "the user says otherwise.";
@@ -1358,6 +1362,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
     defer own_text.deinit();
     try own_text.writer.writeAll(base_prompt);
     try own_text.writer.writeAll("\n\nToday is 2026-12-31 (UTC).");
+    try own_text.writer.print(platform_line, .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
     try writePlaces(io, &own_text.writer, with_config);
     const own = own_text.written();
 
@@ -1422,13 +1427,13 @@ test "the prompt names a scratch directory per session and project, and makes it
     const scratch = try gpa.print("{s}/scratch/S1/{s}", .{ cache_path, project_name });
     defer gpa.free(scratch);
 
-    const expected = try gpa.print("{s}\n\nToday is 2026-12-31 (UTC)." ++ work_dir_line ++ scratch_line, .{
-        base_prompt,
-        project_path,
-        scratch,
-    });
-    defer gpa.free(expected);
-    try std.testing.expectEqualStrings(expected, text);
+    var expected: std.Io.Writer.Allocating = .init(gpa);
+    defer expected.deinit();
+    try expected.writer.writeAll(base_prompt);
+    try expected.writer.writeAll("\n\nToday is 2026-12-31 (UTC).");
+    try expected.writer.print(platform_line, .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
+    try expected.writer.print(work_dir_line ++ scratch_line, .{ project_path, scratch });
+    try std.testing.expectEqualStrings(expected.written(), text);
 
     var made = try std.Io.Dir.openDirAbsolute(io, scratch, .{});
     made.close(io);
