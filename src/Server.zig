@@ -704,6 +704,7 @@ const TestServer = struct {
                         .keys = &self.credentials,
                     },
                     .instructions = self.tmp.dir,
+                    .cache = self.tmp.dir,
                 },
             },
         };

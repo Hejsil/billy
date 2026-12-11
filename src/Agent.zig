@@ -51,6 +51,8 @@ pub const Options = struct {
     instructions: ?std.Io.Dir = null,
     /// The user's home, where skills shared with other coding agents are kept.
     home: ?[]const u8 = null,
+    /// Billy's cache, where each session gets a folder for the files it makes for its own use.
+    cache: std.Io.Dir,
 };
 
 /// One unit of what a run shows: the pieces a conversation is made of, in the order they happened.
@@ -193,10 +195,18 @@ const Sources = struct {
     project: std.Io.Dir,
     config: ?std.Io.Dir = null,
     home: ?[]const u8 = null,
+    cache: std.Io.Dir,
+    session_id: []const u8,
 };
 
-fn sourcesOf(agent: *const Agent) Sources {
-    return .{ .project = agent.tools.dir, .config = agent.instructions, .home = agent.home };
+fn sourcesOf(agent: *const Agent, session: *const Session) Sources {
+    return .{
+        .project = agent.tools.dir,
+        .config = agent.instructions,
+        .home = agent.home,
+        .cache = agent.cache,
+        .session_id = session.id(),
+    };
 }
 
 /// Lists the project's skills, nearest first, then the user's for billy, then those in their home.
@@ -251,6 +261,7 @@ http: *std.http.Client,
 target_state: std.heap.ArenaAllocator,
 instructions: ?std.Io.Dir = null,
 home: ?[]const u8 = null,
+cache: std.Io.Dir,
 tools: Tools,
 
 pub fn init(
@@ -278,6 +289,7 @@ pub fn init(
         .target_state = std.heap.ArenaAllocator.init(gpa),
         .instructions = options.instructions,
         .home = options.home,
+        .cache = options.cache,
         .tools = tools,
     };
 }
@@ -289,7 +301,7 @@ pub fn deinit(agent: *Agent) void {
 
 pub fn prepare(agent: *Agent, session: *Session) !void {
     if (session.messages.items.len == 0 and session.systemPrompt() == null) {
-        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf());
+        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session));
         defer agent.gpa.free(prompt_text);
         try session.setSystemPrompt(prompt_text);
     }
@@ -771,7 +783,7 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
     errdefer text.deinit();
 
     try text.writer.writeAll(base_prompt);
-    try writeWorkDir(io, &text.writer, sources.project);
+    try writePlaces(io, &text.writer, sources);
     if (sources.config) |config_dir|
         _ = try globalInstructions(io, &text.writer, config_dir);
     _ = try projectInstructions(io, &text.writer, sources.project);
@@ -780,22 +792,46 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
     return text.toOwnedSlice();
 }
 
-/// Names the work directory: otherwise the skills' paths are the only ones the model sees to write by.
-fn writeWorkDir(io: std.Io, out: *std.Io.Writer, project: std.Io.Dir) !void {
-    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path_len = try project.realPathFile(io, ".", &path_buffer);
-    try out.print(work_dir_line, .{path_buffer[0..path_len]});
+/// Names the work directory and the session's scratch directory: otherwise the skills' paths are the
+/// only ones the model sees, and it writes beside them, or into `/tmp` where sessions collide.
+fn writePlaces(io: std.Io, out: *std.Io.Writer, sources: Sources) !void {
+    var project_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const project_len = try sources.project.realPathFile(io, ".", &project_buffer);
+    const project_path = project_buffer[0..project_len];
+    try out.print(work_dir_line, .{project_path});
+
+    var sub_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const sub_path = scratchPath(&sub_buffer, sources.session_id, project_path) orelse return;
+    var scratch = sources.cache.createDirPathOpen(io, sub_path, .{}) catch |err| {
+        std.log.warn("cannot make a scratch directory: {t}", .{err});
+        return;
+    };
+    defer scratch.close(io);
+
+    var scratch_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const scratch_len = try scratch.realPathFile(io, ".", &scratch_buffer);
+    try out.print(scratch_line, .{scratch_buffer[0..scratch_len]});
+}
+
+/// `scratch/<session>/<project>`, with a dash for each separator in the project's path; null if too long.
+fn scratchPath(buffer: []u8, session_id: []const u8, project_path: []const u8) ?[]u8 {
+    const path = std.mem.print(buffer, "scratch/{s}/{s}", .{ session_id, project_path }) catch return null;
+    std.mem.replaceScalar(u8, path[path.len - project_path.len ..], '/', '-');
+    return path;
 }
 
 const work_dir_line = "\n\nYou work in {s}: a relative path is read from there, and a new file goes there unless " ++
     "the user says otherwise.";
+
+const scratch_line = "\n\nPut the files you make for your own use, such as scripts, test programs and copies to " ++
+    "compare against, in {s}. They are kept after the session.";
 
 fn refreshLead(
     agent: *const Agent,
     definitions: []const Session.Definition,
     session: *Session,
 ) !void {
-    const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf());
+    const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session));
     defer agent.gpa.free(prompt_text);
     try session.setSystemPrompt(prompt_text);
     try session.setTools(definitions);
@@ -903,6 +939,7 @@ const TestSetup = struct {
     entries: []Config.Providers.Entry,
     catalog: *const models.Catalog = &models.test_catalog,
     instructions: ?std.Io.Dir = null,
+    cache: std.testing.TmpDir,
 
     fn init(gpa: std.mem.Allocator, model: []const u8) !TestSetup {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -931,10 +968,12 @@ const TestSetup = struct {
             .config = config,
             .credentials = credentials,
             .entries = entries,
+            .cache = std.testing.tmpDir(.{}),
         };
     }
 
     fn deinit(setup: *TestSetup) void {
+        setup.cache.cleanup();
         setup.config.deinit();
         setup.arena.deinit();
     }
@@ -952,6 +991,7 @@ const TestSetup = struct {
             .catalog = setup.catalog,
             .tools = .{ .bash_timeout_s = 120, .keys = setup.credentials },
             .instructions = setup.instructions,
+            .cache = setup.cache.dir,
         };
     }
 };
@@ -1213,7 +1253,13 @@ test "skills are found in the project, then billy's configuration, then the home
 
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    try writeSkills(io, gpa, &out.writer, .{ .project = app, .config = config, .home = home });
+    try writeSkills(io, gpa, &out.writer, .{
+        .project = app,
+        .config = config,
+        .home = home,
+        .cache = tmp.dir,
+        .session_id = "S1",
+    });
 
     var expected: std.Io.Writer.Allocating = .init(gpa);
     defer expected.deinit();
@@ -1274,21 +1320,28 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
     var project = std.testing.tmpDir(.{});
     defer project.cleanup();
     try project.dir.createDirPath(io, ".git");
+    var cache = std.testing.tmpDir(.{});
+    defer cache.cleanup();
 
-    const project_path = try project.dir.realPathFileAlloc(io, ".", gpa);
-    defer gpa.free(project_path);
-    const own = try gpa.print("{s}" ++ work_dir_line, .{ base_prompt, project_path });
-    defer gpa.free(own);
+    const with_config: Sources = .{ .project = project.dir, .config = config.dir, .cache = cache.dir, .session_id = "S1" };
+    var without_config = with_config;
+    without_config.config = null;
+
+    var own_text: std.Io.Writer.Allocating = .init(gpa);
+    defer own_text.deinit();
+    try own_text.writer.writeAll(base_prompt);
+    try writePlaces(io, &own_text.writer, with_config);
+    const own = own_text.written();
 
     {
-        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
+        const text = try leadPrompt(io, gpa, with_config);
         defer gpa.free(text);
         try std.testing.expectEqualStrings(own, text);
     }
 
     try config.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "USER RULES" });
     {
-        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
+        const text = try leadPrompt(io, gpa, with_config);
         defer gpa.free(text);
         const expected = try gpa.print("{s}\n\nThe user's instructions follow, read from AGENTS.md.\n\nUSER RULES", .{own});
         defer gpa.free(expected);
@@ -1297,7 +1350,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try project.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "PROJECT RULES" });
     {
-        const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
+        const text = try leadPrompt(io, gpa, with_config);
         defer gpa.free(text);
         const user = std.mem.find(u8, text, "USER RULES") orelse return error.TestUnexpectedResult;
         const local = std.mem.find(u8, text, "PROJECT RULES") orelse return error.TestUnexpectedResult;
@@ -1307,11 +1360,42 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try config.dir.deleteFile(io, "AGENTS.md");
     {
-        const text = try leadPrompt(io, gpa, .{ .project = project.dir });
+        const text = try leadPrompt(io, gpa, without_config);
         defer gpa.free(text);
         try std.testing.expect(std.mem.find(u8, text, "PROJECT RULES") != null);
         try std.testing.expect(std.mem.find(u8, text, "USER RULES") == null);
     }
+}
+
+test "the prompt names a scratch directory per session and project, and makes it" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+
+    var cache = std.testing.tmpDir(.{});
+    defer cache.cleanup();
+    var project = std.testing.tmpDir(.{});
+    defer project.cleanup();
+    try project.dir.createDirPath(io, ".git");
+
+    const text = try leadPrompt(io, gpa, .{ .project = project.dir, .cache = cache.dir, .session_id = "S1" });
+    defer gpa.free(text);
+
+    const project_path = try project.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(project_path);
+    const project_name = try gpa.dupe(u8, project_path);
+    defer gpa.free(project_name);
+    std.mem.replaceScalar(u8, project_name, '/', '-');
+    const cache_path = try cache.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(cache_path);
+    const scratch = try gpa.print("{s}/scratch/S1/{s}", .{ cache_path, project_name });
+    defer gpa.free(scratch);
+
+    const expected = try gpa.print("{s}" ++ work_dir_line ++ scratch_line, .{ base_prompt, project_path, scratch });
+    defer gpa.free(expected);
+    try std.testing.expectEqualStrings(expected, text);
+
+    var made = try std.Io.Dir.openDirAbsolute(io, scratch, .{});
+    made.close(io);
 }
 
 test "sameDir tells a directory from its parent and root from itself" {

@@ -167,6 +167,7 @@ fn options(billy: *Billy) Agent.Options {
         },
         .instructions = billy.dirs.config,
         .home = billy.home,
+        .cache = billy.dirs.cache,
     };
 }
 
