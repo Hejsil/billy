@@ -209,6 +209,11 @@ fn sourcesOf(agent: *const Agent, session: *const Session) Sources {
     };
 }
 
+/// The clock's seconds, for the day a prompt names; a clock set before 1970 counts as the epoch.
+fn nowSeconds(io: std.Io) u64 {
+    return @intCast(@max(std.Io.Clock.real.now(io).toSeconds(), 0));
+}
+
 /// Lists the project's skills, nearest first, then the user's for billy, then those in their home.
 fn writeSkills(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer, sources: Sources) !void {
     var skills: Skills = .{};
@@ -301,7 +306,7 @@ pub fn deinit(agent: *Agent) void {
 
 pub fn prepare(agent: *Agent, session: *Session) !void {
     if (session.messages.items.len == 0 and session.systemPrompt() == null) {
-        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session));
+        const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session), nowSeconds(agent.io));
         defer agent.gpa.free(prompt_text);
         try session.setSystemPrompt(prompt_text);
     }
@@ -778,11 +783,12 @@ const base_prompt =
     \\how code works.
 ;
 
-fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
+fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources, now: u64) ![]u8 {
     var text: std.Io.Writer.Allocating = .init(gpa);
     errdefer text.deinit();
 
     try text.writer.writeAll(base_prompt);
+    try writeDate(&text.writer, now);
     try writePlaces(io, &text.writer, sources);
     if (sources.config) |config_dir|
         _ = try globalInstructions(io, &text.writer, config_dir);
@@ -790,6 +796,19 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
 
     try writeSkills(io, gpa, &text.writer, sources);
     return text.toOwnedSlice();
+}
+
+/// Names the day: the model otherwise answers what today's date is from what it was trained on, and
+/// gets the year wrong. The clock gives seconds in UTC, so the day is UTC too.
+fn writeDate(out: *std.Io.Writer, seconds: u64) !void {
+    const epoch_day = (std.time.epoch.EpochSeconds{ .secs = seconds }).getEpochDay();
+    const year_day = epoch_day.calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    try out.print(date_line, .{
+        year_day.year,
+        @backingInt(month_day.month),
+        month_day.day_index + 1,
+    });
 }
 
 /// Names the work directory and the session's scratch directory: otherwise the skills' paths are the
@@ -820,6 +839,8 @@ fn scratchPath(buffer: []u8, session_id: []const u8, project_path: []const u8) ?
     return path;
 }
 
+const date_line = "\n\nToday is {d:0>4}-{d:0>2}-{d:0>2} (UTC).";
+
 const work_dir_line = "\n\nYou work in {s}: a relative path is read from there, and a new file goes there unless " ++
     "the user says otherwise.";
 
@@ -831,7 +852,7 @@ fn refreshLead(
     definitions: []const Session.Definition,
     session: *Session,
 ) !void {
-    const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session));
+    const prompt_text = try leadPrompt(agent.io, agent.gpa, agent.sourcesOf(session), nowSeconds(agent.io));
     defer agent.gpa.free(prompt_text);
     try session.setSystemPrompt(prompt_text);
     try session.setTools(definitions);
@@ -1323,25 +1344,32 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
     var cache = std.testing.tmpDir(.{});
     defer cache.cleanup();
 
-    const with_config: Sources = .{ .project = project.dir, .config = config.dir, .cache = cache.dir, .session_id = "S1" };
+    const now = 1_798_761_599;
+    const with_config: Sources = .{
+        .project = project.dir,
+        .config = config.dir,
+        .cache = cache.dir,
+        .session_id = "S1",
+    };
     var without_config = with_config;
     without_config.config = null;
 
     var own_text: std.Io.Writer.Allocating = .init(gpa);
     defer own_text.deinit();
     try own_text.writer.writeAll(base_prompt);
+    try own_text.writer.writeAll("\n\nToday is 2026-12-31 (UTC).");
     try writePlaces(io, &own_text.writer, with_config);
     const own = own_text.written();
 
     {
-        const text = try leadPrompt(io, gpa, with_config);
+        const text = try leadPrompt(io, gpa, with_config, now);
         defer gpa.free(text);
         try std.testing.expectEqualStrings(own, text);
     }
 
     try config.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "USER RULES" });
     {
-        const text = try leadPrompt(io, gpa, with_config);
+        const text = try leadPrompt(io, gpa, with_config, now);
         defer gpa.free(text);
         const expected = try gpa.print("{s}\n\nThe user's instructions follow, read from AGENTS.md.\n\nUSER RULES", .{own});
         defer gpa.free(expected);
@@ -1350,7 +1378,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try project.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "PROJECT RULES" });
     {
-        const text = try leadPrompt(io, gpa, with_config);
+        const text = try leadPrompt(io, gpa, with_config, now);
         defer gpa.free(text);
         const user = std.mem.find(u8, text, "USER RULES") orelse return error.TestUnexpectedResult;
         const local = std.mem.find(u8, text, "PROJECT RULES") orelse return error.TestUnexpectedResult;
@@ -1360,7 +1388,7 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
 
     try config.dir.deleteFile(io, "AGENTS.md");
     {
-        const text = try leadPrompt(io, gpa, without_config);
+        const text = try leadPrompt(io, gpa, without_config, now);
         defer gpa.free(text);
         try std.testing.expect(std.mem.find(u8, text, "PROJECT RULES") != null);
         try std.testing.expect(std.mem.find(u8, text, "USER RULES") == null);
@@ -1377,7 +1405,11 @@ test "the prompt names a scratch directory per session and project, and makes it
     defer project.cleanup();
     try project.dir.createDirPath(io, ".git");
 
-    const text = try leadPrompt(io, gpa, .{ .project = project.dir, .cache = cache.dir, .session_id = "S1" });
+    const text = try leadPrompt(io, gpa, .{
+        .project = project.dir,
+        .cache = cache.dir,
+        .session_id = "S1",
+    }, 1_798_761_599);
     defer gpa.free(text);
 
     const project_path = try project.dir.realPathFileAlloc(io, ".", gpa);
@@ -1390,12 +1422,31 @@ test "the prompt names a scratch directory per session and project, and makes it
     const scratch = try gpa.print("{s}/scratch/S1/{s}", .{ cache_path, project_name });
     defer gpa.free(scratch);
 
-    const expected = try gpa.print("{s}" ++ work_dir_line ++ scratch_line, .{ base_prompt, project_path, scratch });
+    const expected = try gpa.print("{s}\n\nToday is 2026-12-31 (UTC)." ++ work_dir_line ++ scratch_line, .{
+        base_prompt,
+        project_path,
+        scratch,
+    });
     defer gpa.free(expected);
     try std.testing.expectEqualStrings(expected, text);
 
     var made = try std.Io.Dir.openDirAbsolute(io, scratch, .{});
     made.close(io);
+}
+
+test "the date line names the day the clock's seconds fall on" {
+    try expectDate(0, "\n\nToday is 1970-01-01 (UTC).");
+    try expectDate(951_782_400, "\n\nToday is 2000-02-29 (UTC).");
+    try expectDate(1_709_164_800, "\n\nToday is 2024-02-29 (UTC).");
+    try expectDate(1_798_761_599, "\n\nToday is 2026-12-31 (UTC).");
+    try expectDate(1_798_761_600, "\n\nToday is 2027-01-01 (UTC).");
+}
+
+fn expectDate(seconds: u64, expected: []const u8) !void {
+    var buffer: [64]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try writeDate(&out, seconds);
+    try std.testing.expectEqualStrings(expected, out.buffered());
 }
 
 test "sameDir tells a directory from its parent and root from itself" {
