@@ -771,6 +771,7 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
     errdefer text.deinit();
 
     try text.writer.writeAll(base_prompt);
+    try writeWorkDir(io, &text.writer, sources.project);
     if (sources.config) |config_dir|
         _ = try globalInstructions(io, &text.writer, config_dir);
     _ = try projectInstructions(io, &text.writer, sources.project);
@@ -778,6 +779,16 @@ fn leadPrompt(io: std.Io, gpa: std.mem.Allocator, sources: Sources) ![]u8 {
     try writeSkills(io, gpa, &text.writer, sources);
     return text.toOwnedSlice();
 }
+
+/// Names the work directory: otherwise the skills' paths are the only ones the model sees to write by.
+fn writeWorkDir(io: std.Io, out: *std.Io.Writer, project: std.Io.Dir) !void {
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try project.realPathFile(io, ".", &path_buffer);
+    try out.print(work_dir_line, .{path_buffer[0..path_len]});
+}
+
+const work_dir_line = "\n\nYou work in {s}: a relative path is read from there, and a new file goes there unless " ++
+    "the user says otherwise.";
 
 fn refreshLead(
     agent: *const Agent,
@@ -1264,17 +1275,22 @@ test "the prompt is billy's own, the user's instructions, then the project's" {
     defer project.cleanup();
     try project.dir.createDirPath(io, ".git");
 
+    const project_path = try project.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(project_path);
+    const own = try gpa.print("{s}" ++ work_dir_line, .{ base_prompt, project_path });
+    defer gpa.free(own);
+
     {
         const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
         defer gpa.free(text);
-        try std.testing.expectEqualStrings(base_prompt, text);
+        try std.testing.expectEqualStrings(own, text);
     }
 
     try config.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "USER RULES" });
     {
         const text = try leadPrompt(io, gpa, .{ .project = project.dir, .config = config.dir });
         defer gpa.free(text);
-        const expected = try gpa.print("{s}\n\nThe user's instructions follow, read from AGENTS.md.\n\nUSER RULES", .{base_prompt});
+        const expected = try gpa.print("{s}\n\nThe user's instructions follow, read from AGENTS.md.\n\nUSER RULES", .{own});
         defer gpa.free(expected);
         try std.testing.expectEqualStrings(expected, text);
     }
