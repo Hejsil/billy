@@ -274,6 +274,8 @@ pub fn run(
         };
         agent.ask(self.emitter(), session, text) catch |err|
             std.log.err("could not show the turn: {t}", .{err});
+        // A turn rather than each block in it, since a tool call is no reason for a popup.
+        try out.write(Writer.notify(out, "billy", "the turn is done"));
         try out.flush();
     }
     try out.flush();
@@ -460,8 +462,7 @@ fn expectTranscript(
 }
 
 test "a transcript replays a conversation as the blocks it was made of" {
-    // The system prompt is never shown while running, the tool result only as the output of the
-    // call it belongs to.
+    // The tool result shows under the call that names it, and the system prompt not at all.
     try expectTranscript(
         "» prompt\nhello\n\n" ++
             "▸ read a.zig\n▾ output\n1\tconst x = 1;\n\n" ++

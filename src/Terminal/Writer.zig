@@ -103,6 +103,10 @@ pub fn linkClose(writer: Writer) []const u8 {
     return writer.ansiOnly("\x1b\\");
 }
 
+pub fn notify(writer: Writer, comptime title: []const u8, comptime body: []const u8) []const u8 {
+    return writer.ansiOnly("\x1b]777;notify;" ++ title ++ ";" ++ body ++ "\x07");
+}
+
 fn ansiOnly(writer: Writer, comptime bytes: []const u8) []const u8 {
     return switch (writer.style) {
         .plain => "",
@@ -234,6 +238,16 @@ test "a block header is the same text in either style" {
         "a.zig",
     );
 }
+
+test "a notification goes to a terminal and not into a pipe" {
+    const pipe: Writer = .{ .out = undefined };
+    try std.testing.expectEqualStrings("", pipe.notify("billy", "done"));
+    try std.testing.expectEqualStrings(
+        "\x1b]777;notify;billy;done\x07",
+        (Writer{ .style = .ansi, .out = undefined }).notify("billy", "done"),
+    );
+}
+
 test "body text keeps its lines and drops every other control" {
     // A reply that names a title or a clipboard would otherwise be carried out by the terminal.
     try expectText(
@@ -242,6 +256,7 @@ test "body text keeps its lines and drops every other control" {
         "a\x1b]0;title\x07b\x1b]52;c;c2VjcmV0\x07c\n\td\x9b",
     );
 }
+
 test "a header writes what a model named as text, so none of it is an instruction" {
     try expectHeader(
         "\x1b[34m▸\x1b[0m \x1b[1mre[31mad\x1b[0m \x1b[2mabc\x1b[0m\n",
