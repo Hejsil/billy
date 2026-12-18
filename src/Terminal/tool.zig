@@ -243,6 +243,15 @@ test "a bash call's description is shown in its header" {
     );
 }
 
+test "an agent call's title is shown in its header" {
+    try expectHead(
+        "❖ agent Find the parser\n",
+        "agent",
+        "{\"prompt\":\"look through the parser\",\"title\":\"Find the parser\"}",
+        .plain,
+    );
+}
+
 test "the exit status of a bash call is shown green or red" {
     try expectDescribe(
         "\x1b[36m❯\x1b[0m \x1b[1mbash\x1b[0m \x1b[2mmake\x1b[0m\nmake\n\x1b[1;32m✓ exit 0\x1b[0m\n\x1b[1m▾ stdout\x1b[0m\n\x1b[2mbuilt\x1b[0m\n\n",

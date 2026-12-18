@@ -520,6 +520,23 @@ fn refresh(agent: *Agent, session: *Session) void {
 /// Asks `session` one thing and shows how the answer is reached: the prompt, the tool calls it
 /// makes, and the reply.
 pub fn ask(agent: *Agent, emitter: *Emitter, session: *Session, text: []const u8) !void {
+    return try agent.askWithTitle(emitter, session, text, null);
+}
+
+/// Asks `session` one thing, using `title` when given rather than naming it from the prompt.
+pub fn askWithTitle(
+    agent: *Agent,
+    emitter: *Emitter,
+    session: *Session,
+    text: []const u8,
+    title: ?[]const u8,
+) !void {
+    if (title) |given| {
+        try session.setTitle(given);
+    } else {
+        _ = try nameFromPrompt(session, text);
+    }
+
     var client = (try agent.resolvedClient(emitter, session)) orelse return;
 
     const first_turn = session.messages.items.len == 0;
@@ -536,7 +553,7 @@ pub fn ask(agent: *Agent, emitter: *Emitter, session: *Session, text: []const u8
         return emitter.show(.{ .notice = failureNotice(&notice, err, emitter.shown > shown_before) });
     };
 
-    if (first_turn and agent.config.stored.title) {
+    if (title == null and first_turn and agent.config.stored.title) {
         agent.titleSession(session, &client) catch |err|
             std.log.warn("could not title the session: {t}", .{err});
     }
@@ -2558,6 +2575,33 @@ test "the first turn names the session, and the naming is not part of it" {
         const text = harness.session.contentOf(message) orelse "";
         try std.testing.expect(std.mem.find(u8, text, "short title") == null);
     }
+}
+
+test "an asked title is the session's, and no title is written" {
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    try harness.session.setSystemPrompt("be terse");
+
+    var mock = try Mock.start("/chat/completions", 1, Mock.completion("all done"));
+    defer mock.deinit();
+    try mock.serve();
+
+    harness.setup.config.stored.title = true;
+    harness.setup.pointAt("test", mock.url);
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var terminal = testTerminal(.{ .out = &out.writer });
+    try harness.agent.askWithTitle(terminal.emitter(), &harness.session, "do the thing", "Fix the parser");
+
+    try mock.await();
+    try std.testing.expectEqual(@as(usize, 1), mock.served);
+    try std.testing.expectEqualStrings("Fix the parser", harness.session.title().?);
+
+    var resumed = try Session.open(std.testing.io, harness.tmp.dir, std.testing.allocator, harness.session.id(), "/work");
+    defer resumed.deinit();
+    try std.testing.expectEqualStrings("Fix the parser", resumed.title().?);
 }
 
 test "a title is the first line of what was written, or nothing when there is none" {

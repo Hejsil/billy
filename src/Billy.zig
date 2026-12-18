@@ -164,6 +164,7 @@ fn options(billy: *Billy) Agent.Options {
             .fetch = stored.tools.web_fetch,
             .health = &billy.health,
             .keys = &billy.credentials,
+            .sub_agents = true,
         },
         .instructions = billy.dirs.config,
         .home = billy.home,
@@ -183,13 +184,7 @@ pub fn run(billy: *Billy, out: Terminal.Writer, resuming: ?Resume) !void {
     billy.ensureCatalog();
     // A resumed session keeps the directory it was saved with, so a session continues where it was
     // left rather than wherever it is picked up.
-    var session = Session.open(
-        billy.io,
-        billy.dirs.sessions,
-        billy.gpa,
-        resume_id,
-        billy.cwd,
-    ) catch |err| switch (err) {
+    var session = billy.openSession(resume_id) catch |err| switch (err) {
         error.SessionNotFound => {
             std.log.err("no session '{s}'", .{resume_id.?});
             return report.Reported;
@@ -217,6 +212,77 @@ pub fn run(billy: *Billy, out: Terminal.Writer, resuming: ?Resume) !void {
     }
     try terminal.run(run_options, &session, &billy.http_client);
 }
+
+fn openSession(billy: *Billy, id: ?[]const u8) !Session {
+    return try Session.open(billy.io, billy.dirs.sessions, billy.gpa, id, billy.cwd);
+}
+
+pub const Ask = struct {
+    prompt: []const u8,
+    title: []const u8,
+    session: ?[]const u8 = null,
+    sub_agents: bool = true,
+};
+
+/// Asks one thing and prints the answer under its session: the terminal's turn, with nothing around it.
+pub fn ask(billy: *Billy, out: Terminal.Writer, asked: Ask) !void {
+    var session = billy.openSession(asked.session) catch |err| switch (err) {
+        error.SessionNotFound => return say(out, "no session '{s}'", .{asked.session.?}),
+        error.InvalidSessionId => return say(out, "'{s}' cannot be used as a session name", .{asked.session.?}),
+        else => |other| return other,
+    };
+    defer session.deinit();
+
+    billy.ensureCatalog();
+    var run_options = billy.options();
+    // A sub agent is not given the tool that starts one, so a run starts one and no more.
+    if (!asked.sub_agents) run_options.tools.sub_agents = false;
+
+    var agent = try Agent.init(billy.io, billy.gpa, run_options, session.cwd(), &billy.http_client);
+    defer agent.deinit();
+    try agent.prepare(&session);
+
+    var arena_state = std.heap.ArenaAllocator.init(billy.gpa);
+    defer arena_state.deinit();
+    var plain = Plain{ .arena = arena_state.allocator() };
+    agent.askWithTitle(plain.emitter(), &session, asked.prompt, asked.title) catch |err| {
+        std.log.err("could not show the turn: {t}", .{err});
+        return say(out, "the turn stopped: {t}", .{err});
+    };
+    if (plain.notice) |text| return say(out, "{s}", .{text});
+
+    // Flushed here: a failed run answers with its exit code, so `main` never reaches its own flush.
+    try out.print("session: {s}\n\n{s}\n", .{ session.id(), plain.answer orelse "" });
+    try out.flush();
+}
+
+fn say(out: Terminal.Writer, comptime format: []const u8, args: anytype) !void {
+    try out.print("error: " ++ format ++ "\n", args);
+    try out.flush();
+    return report.Reported;
+}
+
+const Plain = struct {
+    arena: std.mem.Allocator,
+    answer: ?[]const u8 = null,
+    notice: ?[]const u8 = null,
+    interface: Agent.Emitter = .{ .vtable = &vtable },
+
+    const vtable: Agent.Emitter.VTable = .{ .block = show };
+
+    fn emitter(plain: *Plain) *Agent.Emitter {
+        return &plain.interface;
+    }
+
+    fn show(e: *Agent.Emitter, block: Agent.Block) anyerror!void {
+        const plain: *Plain = @alignCast(@fieldParentPtr("interface", e));
+        switch (block) {
+            .answer => |text| plain.answer = try plain.arena.dupe(u8, text),
+            .notice => |text| plain.notice = try plain.arena.dupe(u8, text),
+            else => {},
+        }
+    }
+};
 
 fn resumeId(billy: *Billy, resuming: ?Resume) !?[]const u8 {
     const asked = resuming orelse return null;

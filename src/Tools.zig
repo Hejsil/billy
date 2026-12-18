@@ -9,6 +9,7 @@ const Health = @import("Health.zig");
 const llm = @import("llm.zig");
 const Read = @import("Tools/Read.zig");
 const Session = @import("Session.zig");
+const SubAgent = @import("Tools/SubAgent.zig");
 const Terminal = @import("Terminal.zig");
 const Write = @import("Tools/Write.zig");
 
@@ -29,6 +30,7 @@ pub const Call = union(enum) {
     bash: Bash,
     web_search: web.Search,
     web_fetch: web.Fetch,
+    agent: SubAgent,
     unknown: []const u8,
     malformed: Malformed,
 
@@ -52,6 +54,9 @@ pub const Settings = struct {
     fetch: web.FetchSettings = .{},
     health: ?*Health = null,
     keys: *const Credentials,
+    /// Whether this run offers the agent tool. A sub agent's run withholds it, since the billy
+    /// it starts would otherwise be able to start another, and another.
+    sub_agents: bool = false,
 };
 
 /// What a test runs the tools with when it asks nothing particular of them.
@@ -64,8 +69,10 @@ pub fn init(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, http: *std.http
 pub fn definitions(tools: *const Tools) []const Session.Definition {
     const has_web = tools.settings.search.providers.len > 0 or
         tools.settings.fetch.providers.len > 0;
-    const chosen = if (has_web) &specs_with_web else &specs;
-    return chosen.items[0..chosen.len];
+    if (has_web and tools.settings.sub_agents) return specs_with_web_and_agents.slice();
+    if (has_web) return specs_with_web.slice();
+    if (tools.settings.sub_agents) return specs_with_agents.slice();
+    return specs.slice();
 }
 
 pub fn callName(call: Call) []const u8 {
@@ -176,7 +183,7 @@ pub fn writeFile(io: std.Io, dir: std.Io.Dir, path: []const u8, bytes: []const u
 fn dispatch(tools: *Tools, call: Call, out: *std.Io.Writer) !void {
     switch (call) {
         // Every tool is run the same way: what it was parsed with, and the run it belongs to.
-        inline .read, .write, .edit, .bash, .web_search, .web_fetch => |tool| try tool.run(tools.*, out),
+        inline .read, .write, .edit, .bash, .web_search, .web_fetch, .agent => |tool| try tool.run(tools.*, out),
         .unknown => |name| try fail(out, "unknown tool '{s}'", .{name}),
         .malformed => |bad| try fail(
             out,
@@ -230,6 +237,7 @@ const marks = struct {
     const bash = Terminal.Writer.Mark{ .glyph = "❯", .hue = .cyan };
     const search = Terminal.Writer.Mark{ .glyph = "⌕", .hue = .magenta };
     const fetch = Terminal.Writer.Mark{ .glyph = "⇣", .hue = .magenta };
+    const agent = Terminal.Writer.Mark{ .glyph = "❖", .hue = .yellow };
     const unknown = Terminal.Writer.Mark{ .glyph = "?", .hue = .red };
 };
 
@@ -246,6 +254,7 @@ pub const Heading = struct {
             .bash => |args| .forTool(.bash, headerLine(args.description orelse args.command)),
             .web_search => |args| .forTool(.web_search, args.query),
             .web_fetch => |args| .forTool(.web_fetch, args.url),
+            .agent => |args| .forTool(.agent, headerLine(args.title)),
             .unknown => |name| .marked(marks.unknown, name, ""),
             .malformed => |bad| .marked(marks.unknown, bad.name, ""),
         };
@@ -336,6 +345,7 @@ const Tool = struct {
     parameters: []const u8,
     mark: Terminal.Writer.Mark,
     web: bool = false,
+    sub_agent: bool = false,
 };
 
 const table = [_]Tool{
@@ -398,6 +408,20 @@ const table = [_]Tool{
             "\"raw\":{\"type\":\"boolean\",\"description\":\"Read the url directly instead of extracting a page, for JSON or plain text, whose bytes would be changed by extraction. Defaults to false.\"}}," ++
             "\"required\":[\"url\"]}",
     },
+    .{
+        .tag = .agent,
+        .mark = marks.agent,
+        .sub_agent = true,
+        .description = "Run a sub-agent with its own context to complete a task and return its final answer. " ++
+            "It works in the current session's directory. The title names the sub-agent's session and " ++
+            "is shown on the call. The result begins with the sub-agent's session id; pass that as " ++
+            "session to ask the same sub-agent more.",
+        .parameters = "{\"type\":\"object\",\"properties\":{" ++
+            "\"prompt\":{\"type\":\"string\",\"description\":\"What the sub-agent should do.\"}," ++
+            "\"session\":{\"type\":\"string\",\"description\":\"The session to continue, as an earlier call returned it. A new one is started without it.\"}," ++
+            "\"title\":{\"type\":\"string\",\"description\":\"A short title for the sub-agent's session.\"}}," ++
+            "\"required\":[\"prompt\",\"title\"]}",
+    },
 };
 
 fn isNotATool(comptime name: []const u8) bool {
@@ -426,12 +450,17 @@ comptime {
 const Specs = struct {
     items: [table.len]Session.Definition,
     len: usize,
+
+    fn slice(list: *const Specs) []const Session.Definition {
+        return list.items[0..list.len];
+    }
 };
 
-fn specList(comptime web_tools: Web) Specs {
+fn specList(comptime web_tools: Web, comptime agents: Agents) Specs {
     var list: Specs = .{ .items = undefined, .len = 0 };
     for (table) |tool| {
         if (web_tools == .without_web and tool.web) continue;
+        if (agents == .without_agents and tool.sub_agent) continue;
         list.items[list.len] = .{
             .name = @tagName(tool.tag),
             .description = tool.description,
@@ -443,9 +472,12 @@ fn specList(comptime web_tools: Web) Specs {
 }
 
 const Web = enum { with_web, without_web };
+const Agents = enum { with_agents, without_agents };
 
-const specs = specList(.without_web);
-const specs_with_web = specList(.with_web);
+const specs = specList(.without_web, .without_agents);
+const specs_with_web = specList(.with_web, .without_agents);
+const specs_with_agents = specList(.without_web, .with_agents);
+const specs_with_web_and_agents = specList(.with_web, .with_agents);
 
 fn expectBash(result: []const u8, code: []const u8, stdout: []const u8, stderr: []const u8) !void {
     const output = bashOutput(result) orelse return error.TestUnexpectedResult;
@@ -524,6 +556,20 @@ test "parseCall splits known, unknown and malformed calls" {
         .arguments = "{}",
     } });
     try std.testing.expectEqualStrings("frobnicate", unknown.unknown);
+
+    const agent = parse(arena, .{ .id = "1", .function = .{
+        .name = "agent",
+        .arguments = "{\"prompt\":\"look\",\"session\":\"s1\",\"title\":\"Find it\"}",
+    } });
+    try std.testing.expectEqualStrings("look", agent.agent.prompt);
+    try std.testing.expectEqualStrings("s1", agent.agent.session.?);
+    try std.testing.expectEqualStrings("Find it", agent.agent.title);
+
+    const untitled = parse(arena, .{ .id = "1", .function = .{
+        .name = "agent",
+        .arguments = "{\"prompt\":\"look\"}",
+    } });
+    try std.testing.expectEqualStrings("agent", untitled.malformed.name);
 }
 
 fn testTools(with_search: bool) Tools {
@@ -590,6 +636,18 @@ test "the definitions cover every tool the loop dispatches" {
         defer schema.deinit();
         try std.testing.expect(schema.value == .object);
     }
+}
+
+test "the agent tool is offered only when sub agents are enabled" {
+    var tools = Tools.init(std.testing.io, std.Io.Dir.cwd(), std.testing.allocator, undefined, .{
+        .bash_timeout_s = 120,
+        .fetch = .{ .providers = &.{} },
+        .keys = &Credentials.empty,
+        .sub_agents = true,
+    });
+    const offered = tools.definitions();
+    try std.testing.expectEqual(specs_with_agents.len, offered.len);
+    try std.testing.expectEqualStrings("agent", offered[offered.len - 1].name);
 }
 
 test "the web tools are offered only when a backend is configured" {

@@ -13,6 +13,16 @@ const login_about =
     \\needs a key for and whether one is stored.
 ;
 
+const ask_about =
+    \\Ask one thing and print the answer, without the conversation the terminal
+    \\keeps around it: the one-shot run a sub agent is. Every sub agent has a
+    \\title, given with --title, which names its session instead of having a
+    \\title written. The session it was asked in leads the answer, so naming
+    \\it again with --session asks that agent more. A run that could not answer
+    \\says why instead, beginning with `error:`. A session named that does not
+    \\exist is an error rather than a new one.
+;
+
 const config_about =
     \\Set one setting in the configuration file, named by its dotted path, and
     \\write it back, so a setting can be changed without opening the file by
@@ -47,12 +57,13 @@ const sessions_about =
 ;
 
 const billy_commands =
-    \\  resume [<session>]        continue a session, or the latest one here
-    \\  login [<service>]         store an API key, or list the services
-    \\  config <setting> <value>  set a configuration setting by its path
-    \\  sessions                  list the sessions, newest first
-    \\  models [--refresh]        list the models, or fetch the catalog again
-    \\  serve                     run the web frontend
+    \\  resume [<session>]                             continue a session, or the latest one here
+    \\  ask <prompt> --title <title> [--session <id>]  ask one thing and print the answer
+    \\  login [<service>]                              store an API key, or list the services
+    \\  config <setting> <value>                       set a configuration setting by its path
+    \\  sessions                                       list the sessions, newest first
+    \\  models [--refresh]                             list the models, or fetch the catalog again
+    \\  serve                                          run the web frontend
 ;
 
 const models_options =
@@ -62,6 +73,13 @@ const models_options =
 
 const command_options =
     \\  -h, --help  print this message
+;
+
+const ask_options =
+    \\      --title <title>  the sub agent's title, required
+    \\      --session <id>   continue the session with this id
+    \\      --no-agents      do not offer this run the agent tool
+    \\  -h, --help           print this message
 ;
 
 const serve_options =
@@ -87,6 +105,12 @@ const root_help: Help = .{
 };
 
 const resume_help: Help = .{ .invocation = "billy resume [<session>]", .description = resume_about };
+
+const ask_help: Help = .{
+    .invocation = "billy ask <prompt> --title <title> [--session <id>] [--no-agents]",
+    .description = ask_about,
+    .options = ask_options,
+};
 
 const login_help: Help = .{ .invocation = "billy login [<service>]", .description = login_about };
 
@@ -120,6 +144,7 @@ const Options = struct {
     const Command = union(enum) {
         none,
         resume_session: Resume,
+        ask: Ask,
         login: Login,
         config: Config,
         serve: Serve,
@@ -135,6 +160,14 @@ const Options = struct {
             const id = asked.id orelse return .{ .latest = {} };
             return .{ .id = id };
         }
+    };
+
+    const Ask = struct {
+        prompt: ?[]const u8 = null,
+        session: ?[]const u8 = null,
+        title: ?[]const u8 = null,
+        no_agents: bool = false,
+        help: bool = false,
     };
 
     const Login = struct {
@@ -218,6 +251,12 @@ fn answer(init: std.process.Init, out: Terminal.Writer, options: Options) !u8 {
     switch (options.command) {
         .none => try billy.run(out, null),
         .resume_session => |asked| try billy.run(out, asked.wanted()),
+        .ask => |asked| try billy.ask(out, .{
+            .prompt = asked.prompt.?,
+            .title = asked.title.?,
+            .session = asked.session,
+            .sub_agents = !asked.no_agents,
+        }),
         .serve => |serve| try billy.serve(serve.host, serve.port),
         .config => |config| try billy.configSet(out, config.path.?, config.value.?),
         .login => |login| try billy.login(out, login.service),
@@ -241,6 +280,7 @@ fn helpAsked(options: Options) ?Help {
     return switch (options.command) {
         .none => null,
         .resume_session => |asked| if (asked.help) resume_help else null,
+        .ask => |asked| if (asked.help) ask_help else null,
         .login => |asked| if (asked.help) login_help else null,
         .config => |asked| if (asked.help) config_help else null,
         .serve => |asked| if (asked.help) serve_help else null,
@@ -272,6 +312,8 @@ fn parseArgs(args: *spaghet.Args) ParseError!Options {
 fn parseCommand(args: *spaghet.Args, command: []const u8) ParseError!Options.Command {
     if (std.mem.eql(u8, command, "resume"))
         return .{ .resume_session = try parseResume(args) };
+    if (std.mem.eql(u8, command, "ask"))
+        return .{ .ask = try parseAsk(args) };
     if (std.mem.eql(u8, command, "login"))
         return .{ .login = try parseLogin(args) };
     if (std.mem.eql(u8, command, "config"))
@@ -292,6 +334,27 @@ fn parseResume(args: *spaghet.Args) ParseError!Options.Resume {
             asked.help = true;
         try takePositional(args, &asked.id);
     }
+    return asked;
+}
+
+fn parseAsk(args: *spaghet.Args) ParseError!Options.Ask {
+    var asked: Options.Ask = .{};
+    while (args.next()) {
+        if (args.flag(&help_flags))
+            asked.help = true;
+        if (args.option(&.{"--session"})) |id|
+            asked.session = id;
+        if (args.option(&.{"--title"})) |title|
+            asked.title = title;
+        if (args.flag(&.{"--no-agents"}))
+            asked.no_agents = true;
+        if (asked.prompt == null)
+            asked.prompt = args.positional();
+        if (args.positional() != null)
+            return error.InvalidArgument;
+    }
+    if (!asked.help and (asked.prompt == null or asked.title == null))
+        return error.InvalidArgument;
     return asked;
 }
 
@@ -392,6 +455,38 @@ test "parseArgs reads the resume subcommand on its own" {
     try std.testing.expectError(error.InvalidArgument, parseArgsSlice(&.{ "resume", "dev", "extra" }));
 }
 
+test "parseArgs reads the ask subcommand on its own" {
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .prompt = "do the thing", .title = "Fix the parser" } } },
+        try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .prompt = "do the thing", .title = "Fix the parser", .session = "dev" } } },
+        try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "--session", "dev", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .prompt = "do the thing", .title = "Fix the parser", .session = "dev" } } },
+        try parseArgsSlice(&.{ "ask", "--title=Fix the parser", "--session=dev", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .prompt = "do the thing", .title = "Fix the parser", .no_agents = true } } },
+        try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "--no-agents", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .prompt = "--session", .title = "Fix the parser", .no_agents = true } } },
+        try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "--no-agents", "--", "--session" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{ .help = true } } },
+        try parseArgsSlice(&.{ "ask", "-h" }),
+    );
+
+    try std.testing.expectError(error.InvalidArgument, parseArgsSlice(&.{"ask"}));
+    try std.testing.expectError(error.InvalidArgument, parseArgsSlice(&.{ "ask", "do the thing" }));
+    try std.testing.expectError(error.InvalidArgument, parseArgsSlice(&.{ "ask", "--title", "Fix it" }));
+    try std.testing.expectError(error.InvalidArgument, parseArgsSlice(&.{ "ask", "--title", "Fix it", "one", "two" }));
+}
+
 test "parseArgs reads the login subcommand on its own" {
     try expectOptions(.{ .command = .{ .login = .{} } }, try parseArgsSlice(&.{"login"}));
     try expectOptions(
@@ -490,6 +585,7 @@ fn expectOptions(expected: Options, actual: Options) !void {
 const help_messages = [_]Help{
     root_help,
     resume_help,
+    ask_help,
     login_help,
     config_help,
     serve_help,
@@ -558,6 +654,7 @@ test {
     _ = @import("Tools/Bash.zig");
     _ = @import("Tools/Edit.zig");
     _ = @import("Tools/Read.zig");
+    _ = @import("Tools/SubAgent.zig");
     _ = @import("Tools/web.zig");
     _ = @import("Tools/web/Fetch.zig");
     _ = @import("Tools/web/Search.zig");
