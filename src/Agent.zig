@@ -785,7 +785,14 @@ fn runCalls(
             .tool_call_id = call.id,
             .content = run.result.written(),
         });
-        try emitter.show(.{ .tool_end = .{ .call = run.parsed, .result = run.result.written() } });
+        // Shown as the session kept it, the way a replay reads it: the pool replaces NULs and
+        // bytes that are not valid UTF-8, and the web frontend carries its blocks in JSON, which
+        // holds only valid UTF-8.
+        const stored = session.messages.items.len - 1;
+        try emitter.show(.{ .tool_end = .{
+            .call = run.parsed,
+            .result = session.toolResult(stored, call.id),
+        } });
     }
 }
 
@@ -2275,6 +2282,73 @@ test "a batch of calls runs together and answers in the order it was asked" {
     // Each result is kept against the call that asked for it, in the order the model gave them.
     try std.testing.expectEqualStrings("exit code: 0\nfirst\n", session.toolResult(1, "call_1"));
     try std.testing.expectEqualStrings("exit code: 0\nsecond\n", session.toolResult(1, "call_2"));
+}
+
+fn expectShownResults(commands: []const []const u8, expected: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var scratch_state = std.heap.ArenaAllocator.init(gpa);
+    defer scratch_state.deinit();
+    var recorder_state = std.heap.ArenaAllocator.init(gpa);
+    defer recorder_state.deinit();
+    var calls_state = std.heap.ArenaAllocator.init(gpa);
+    defer calls_state.deinit();
+
+    var http_client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer http_client.deinit();
+    var tools = Tools.init(io, tmp.dir, gpa, &http_client, .{
+        .bash_timeout_s = 30,
+        .keys = &Credentials.empty,
+    });
+
+    var session = try Session.open(io, tmp.dir, gpa, null, "/work");
+    defer session.deinit();
+
+    const arena = calls_state.allocator();
+    const calls = try arena.alloc(llm.ToolCall, commands.len);
+    for (commands, calls, 0..) |command, *call, i| {
+        call.* = .{
+            .id = try arena.print("call_{d}", .{i}),
+            .function = .{
+                .name = "bash",
+                .arguments = try arena.print("{{\"command\":{f}}}", .{std.json.fmt(command, .{})}),
+            },
+        };
+    }
+    try session.append(.{ .role = .assistant, .tool_calls = calls });
+
+    var recorder = Recorder{ .gpa = recorder_state.allocator() };
+    try runCalls(&tools, recorder.emitter(), &scratch_state, &session, calls);
+
+    var seen: std.ArrayList(Recorder.Seen) = .empty;
+    defer seen.deinit(gpa);
+    for (commands) |_| try seen.append(gpa, .{ .tool_begin = "bash" });
+    for (expected) |result| try seen.append(gpa, .{ .tool_end = .{ .name = "bash", .result = result } });
+    try expectSeen(&recorder, seen.items);
+
+    for (expected, calls) |result, call|
+        try std.testing.expectEqualStrings(result, session.toolResult(1, call.id));
+}
+
+test "a tool result is shown as the session keeps it, with NULs and bytes that are not UTF-8 repaired" {
+    try expectShownResults(
+        &.{
+            "printf 'a\\377b'",
+            "printf 'a\\000b'",
+            "printf 'a\\342\\202'",
+            "printf 'caf\\303\\251'",
+        },
+        &.{
+            "exit code: 0\na\u{FFFD}b",
+            "exit code: 0\na\u{FFFD}b",
+            "exit code: 0\na\u{FFFD}",
+            "exit code: 0\ncaf\u{e9}",
+        },
+    );
 }
 
 fn expectNotice(expected: []const u8, err: anyerror, shown: bool) !void {
