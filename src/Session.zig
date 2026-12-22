@@ -19,6 +19,7 @@ const Interned = struct {
     system_prompt: Pool.Index = .none,
     title: Pool.Index = .none,
     model: Pool.Index = .none,
+    parent: Pool.Index = .none,
 };
 
 const ToolCallIndex = extern struct {
@@ -219,6 +220,23 @@ pub fn setTitle(session: *Session, text: []const u8) !void {
     session.interned.title = try session.pool.intern(session.gpa, std.mem.trim(u8, text, " \t\r\n"));
 }
 
+/// The session this one was started by, or null for one started on its own.
+pub fn parent(session: *const Session) ?[]const u8 {
+    return session.pool.get(session.interned.parent);
+}
+
+/// Records `parent_id` as the session that started this one, unless it names nothing, the session
+/// already has one, or it is its own. A session with a parent is left out of listings; returns
+/// whether it was set.
+pub fn setParent(session: *Session, parent_id: []const u8) !bool {
+    var name_buf: [max_id_len]u8 = undefined;
+    if (fileName(parent_id, &name_buf) == null) return false;
+    if (session.parent() != null) return false;
+    if (std.mem.eql(u8, parent_id, session.id())) return false;
+    session.interned.parent = try session.pool.intern(session.gpa, parent_id);
+    return true;
+}
+
 pub fn contentOf(session: *const Session, message: Message) ?[]const u8 {
     return session.pool.get(message.content);
 }
@@ -349,8 +367,10 @@ pub fn save(session: *Session) !void {
 
 const magic = "BILLYSSN";
 
-/// This version of the format, which is the layout below: a file of another one is not read.
-const format_version: u32 = 1;
+/// This version of the format, which is the layout below. Version 1 files are read too: they wrote
+/// a u64 of nothing where version 2 puts the parent and the rest of the reserved bytes, so they
+/// have no parent.
+const format_version: u32 = 2;
 
 /// What a file says of itself before the blocks it counts: how long each of them is, where the
 /// strings a listing shows sit, and how long it is.
@@ -369,8 +389,9 @@ const Header = extern struct {
     system_prompt: Pool.Index = .none,
     model: Pool.Index = .none,
     cwd: Pool.Index = .none,
+    parent: Pool.Index = .none,
     /// Held at nothing: a header with a gap would write the gap, which is a stack's bytes, not ours.
-    reserved: u64 = 0,
+    reserved: u32 = 0,
 
     fn bodyLen(header: Header) u64 {
         return header.strings_len +
@@ -398,7 +419,8 @@ comptime {
     store.fixedOffset(Header, "file_len", 64);
     store.fixedOffset(Header, "title", 72);
     store.fixedOffset(Header, "cwd", 84);
-    store.fixedOffset(Header, "reserved", 88);
+    store.fixedOffset(Header, "parent", 88);
+    store.fixedOffset(Header, "reserved", 92);
     store.fixedOffset(Message, "role", 0);
     store.fixedOffset(Message, "tool_calls", 16);
 }
@@ -416,6 +438,7 @@ pub fn write(session: *Session, writer: *std.Io.Writer) !void {
         .system_prompt = session.interned.system_prompt,
         .model = session.interned.model,
         .cwd = session.interned.cwd,
+        .parent = session.interned.parent,
     };
     header.file_len = header_len + Header.bodyLen(header);
 
@@ -468,6 +491,7 @@ fn load(session: *Session) !void {
     session.interned.system_prompt = header.system_prompt;
     session.interned.model = header.model;
     session.interned.cwd = header.cwd;
+    session.interned.parent = header.parent;
     session.context_tokens = header.context_tokens;
 
     try session.checkIndices();
@@ -484,6 +508,8 @@ fn readHeaderBytes(bytes: []const u8, file_len: u64) !Header {
     if (!std.mem.eql(u8, &header.magic, magic)) return error.CorruptSession;
     if (header.header_len != header_len) return error.CorruptSession;
     if (header.version > format_version) return error.UnsupportedSessionVersion;
+    // An older file has no parent: version 1 wrote a u64 of nothing where the parent sits.
+    if (header.version < format_version) header.parent = .none;
     // A file says how long it is, so one cut short, or whose counts do not add up, is refused first.
     if (header.file_len != file_len) return error.CorruptSession;
     if (header_len + Header.bodyLen(header) != file_len) return error.CorruptSession;
@@ -621,7 +647,7 @@ fn usableName(text: []const u8) bool {
     return !std.mem.allEqual(u8, text, '.');
 }
 
-/// The sessions in `dir`, the one most recently written to first, each with its title.
+/// The sessions in `dir` without a parent, the most recently written first, each with its title.
 pub fn list(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator) ![]Named {
     var iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
     defer iter_dir.close(io);
@@ -629,8 +655,8 @@ pub fn list(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator) ![]Named {
     return listIn(iter_dir, io, gpa);
 }
 
-/// The id of the session last written to from `start_cwd`, or null if none was started there.
-/// One pass over the files, in the order `list` gives them, without reading titles or sorting.
+/// The id of the session last written to from `start_cwd` that has no parent, or null if none was
+/// started there. One pass over the files, without reading titles or sorting.
 pub fn latest(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, start_cwd: []const u8) !?[]const u8 {
     var iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
     defer iter_dir.close(io);
@@ -653,7 +679,9 @@ pub fn latest(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, start_cwd: []
             if (!newer) continue;
         }
 
-        const stored = cwdFrom(io, gpa, file, stat.size) catch |err| switch (err) {
+        const header = readHeaderOf(io, file, stat.size) catch continue;
+        if (header.parent != .none) continue;
+        const stored = readFieldAt(io, gpa, file, header, header.cwd) catch |err| switch (err) {
             error.OutOfMemory => return err,
             // A file that cannot be read through is not the session to continue here.
             else => continue,
@@ -704,7 +732,7 @@ fn listIn(dir: std.Io.Dir, io: std.Io, gpa: std.mem.Allocator) ![]Named {
         defer file.close(io);
         const stat = file.stat(io) catch continue;
 
-        const stored_title = readTitle(io, gpa, file, stat.size) catch continue;
+        const stored_title = (readListed(io, gpa, file, stat.size) catch continue) orelse continue;
         errdefer gpa.free(stored_title);
 
         const owned_id = try gpa.dupe(u8, entry.name);
@@ -743,16 +771,11 @@ fn readFieldAt(io: std.Io, gpa: std.mem.Allocator, file: std.Io.File, header: He
     return try gpa.dupe(u8, text);
 }
 
-/// The title of the session in `file`, or "" for one that has not been named.
-fn readTitle(io: std.Io, gpa: std.mem.Allocator, file: std.Io.File, file_len: u64) ![]const u8 {
+/// The title of a session a listing shows, or null for one with a parent, as a sub agent's is.
+fn readListed(io: std.Io, gpa: std.mem.Allocator, file: std.Io.File, file_len: u64) !?[]const u8 {
     const header = try readHeaderOf(io, file, file_len);
+    if (header.parent != .none) return null;
     return (try readFieldAt(io, gpa, file, header, header.title)) orelse try gpa.dupe(u8, "");
-}
-
-/// The directory the session in `file` was started in, or null when it does not say.
-fn cwdFrom(io: std.Io, gpa: std.mem.Allocator, file: std.Io.File, file_len: u64) !?[]u8 {
-    const header = try readHeaderOf(io, file, file_len);
-    return readFieldAt(io, gpa, file, header, header.cwd);
 }
 
 const Ordering = struct {
@@ -1194,7 +1217,7 @@ test "the directory a session was started in is written at the front" {
     try std.testing.expectEqualStrings("/work", stored.?);
 }
 
-test "the latest session for a directory is the one last written there" {
+test "the latest session for a directory is the one last written there without a parent" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -1202,6 +1225,17 @@ test "the latest session for a directory is the one last written there" {
     try writeSessionIn(&tmp, gpa, "first", "/work", 1_000);
     try writeSessionIn(&tmp, gpa, "other", "/other", 2_000);
     try writeSessionIn(&tmp, gpa, "second", "/work", 3_000);
+
+    var child = try Session.named(std.testing.io, tmp.dir, gpa, "child", "/work");
+    defer child.deinit();
+    try std.testing.expect(try child.setParent("second"));
+    try child.append(.{ .role = .user, .content = "hi" });
+    try child.save();
+    try tmp.dir.setTimestamps(std.testing.io, "child", .{
+        .modify_timestamp = .{ .new = std.Io.Timestamp.fromNanoseconds(
+            @as(i96, 3_500) * std.time.ns_per_ms,
+        ) },
+    });
 
     const found = (try latest(std.testing.io, tmp.dir, gpa, "/work")).?;
     defer gpa.free(found);
@@ -1213,6 +1247,13 @@ test "the latest session for a directory is the one last written there" {
     const unchanged = (try latest(std.testing.io, tmp.dir, gpa, "/work")).?;
     defer gpa.free(unchanged);
     try std.testing.expectEqualStrings("second", unchanged);
+
+    var only_child = try Session.named(std.testing.io, tmp.dir, gpa, "only-child", "/only");
+    defer only_child.deinit();
+    try std.testing.expect(try only_child.setParent("second"));
+    try only_child.append(.{ .role = .user, .content = "hi" });
+    try only_child.save();
+    try std.testing.expect(try latest(std.testing.io, tmp.dir, gpa, "/only") == null);
 }
 
 test "the ordering keeps each id with the time it was written at" {
@@ -1304,6 +1345,77 @@ test "a listing carries each session's title" {
             try std.testing.expectEqualStrings("", entry.title);
         }
     }
+}
+
+test "a session with a parent is not listed" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    try writeSessionAt(&tmp, gpa, "listed", 1_000);
+
+    var child = try Session.named(std.testing.io, tmp.dir, gpa, "child", "/work");
+    defer child.deinit();
+    try std.testing.expect(try child.setParent("listed"));
+    try child.append(.{ .role = .user, .content = "hi" });
+    try child.save();
+
+    try expectListed(tmp.dir, &.{"listed"});
+
+    // It is still a session that can be opened by its id, and its parent is in its header.
+    var opened = try reopenTestSession(&tmp, "child");
+    defer opened.deinit();
+    try std.testing.expectEqualStrings("listed", opened.parent().?);
+}
+
+test "the parent session survives a save and resume" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var session = try newTestSession(&tmp);
+    defer session.deinit();
+    try std.testing.expect(session.parent() == null);
+    try std.testing.expect(!try session.setParent(""));
+    try std.testing.expect(!try session.setParent(".."));
+    try std.testing.expect(!try session.setParent("a/b"));
+    try std.testing.expect(!try session.setParent(session.id()));
+    try std.testing.expect(try session.setParent("01PARENT000000000000000000"));
+    // A session keeps the parent it was first given.
+    try std.testing.expect(!try session.setParent("01OTHER0000000000000000000"));
+    try std.testing.expectEqualStrings("01PARENT000000000000000000", session.parent().?);
+    try session.append(.{ .role = .user, .content = "hi" });
+
+    var resumed = try reopenTestSession(&tmp, session.id());
+    defer resumed.deinit();
+    try std.testing.expectEqualStrings("01PARENT000000000000000000", resumed.parent().?);
+}
+
+test "a version 1 session is read with no parent" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    var session = try newTestSession(&tmp);
+    defer session.deinit();
+    try session.setTitle("old file");
+    try session.append(.{ .role = .user, .content = "hi" });
+
+    const written = try tmp.dir.readFileAlloc(std.testing.io, session.id(), gpa, .unlimited);
+    defer gpa.free(written);
+    var old = try gpa.dupe(u8, written);
+    defer gpa.free(old);
+    std.mem.writeInt(u32, old[@offsetOf(Header, "version")..][0..4], 1, .little);
+    // Version 1 wrote a u64 of nothing where the parent and the rest of the reserved bytes sit.
+    const parent_at = @offsetOf(Header, "parent");
+    @memset(old[parent_at..][0..8], 0);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "old", .data = old });
+    try tmp.dir.deleteFile(std.testing.io, session.id());
+
+    var opened = try reopenTestSession(&tmp, "old");
+    defer opened.deinit();
+    try std.testing.expect(opened.parent() == null);
+    try std.testing.expectEqualStrings("old file", opened.title().?);
+    try expectListed(tmp.dir, &.{"old"});
 }
 
 test "a title is trimmed when it is set, and kept whole however long" {

@@ -31,7 +31,7 @@ pub fn run(sub: SubAgent, tools: Tools, out: *std.Io.Writer) !void {
 fn runWith(sub: SubAgent, tools: Tools, out: *std.Io.Writer, exe: []const u8) !void {
     var argv: [9][]const u8 = undefined;
     const result = std.process.run(tools.gpa, tools.io, .{
-        .argv = commandLine(&argv, exe, sub),
+        .argv = commandLine(&argv, exe, sub, tools.settings.parent_session),
         // The sub agent works where this run does, under its own configuration.
         .cwd = .{ .dir = tools.dir },
         .stdout_limit = .limited(max_answer_bytes),
@@ -64,6 +64,7 @@ fn commandLine(
     argv: *[9][]const u8,
     exe: []const u8,
     sub: SubAgent,
+    parent: ?[]const u8,
 ) []const []const u8 {
     var count: usize = 0;
     argv[count] = exe;
@@ -73,6 +74,13 @@ fn commandLine(
     // A sub agent is not offered this tool itself, so a run can start one and no more.
     argv[count] = "--no-agents";
     count += 1;
+    if (sub.session == null) {
+        if (parent) |id| {
+            argv[count] = "--parent";
+            argv[count + 1] = id;
+            count += 2;
+        }
+    }
     if (sub.session) |id| {
         argv[count] = "--session";
         argv[count + 1] = id;
@@ -161,6 +169,54 @@ test "the tool asks a billy of its own and keeps the session it names" {
         "ask\n--no-agents\n--session\n01K0000000000000000000000\n" ++
             "--title\nFind the parser\n--\nlook again\n",
         second,
+    );
+}
+
+test "the parent session is given to the child, so its session records where it came from" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try writeChild(tmp.dir, io,
+        \\#!/bin/sh
+        \\printf '%s\n' "$@" > argv.txt
+        \\echo 'session: 01K0000000000000000000000'
+        \\
+    );
+    const exe = try tmp.dir.realPathFileAlloc(io, "billy", gpa);
+    defer gpa.free(exe);
+
+    var tool_set = testTools(gpa, tmp.dir, true);
+    tool_set.settings.parent_session = "01PARENT000000000000000000";
+
+    var result: std.Io.Writer.Allocating = .init(gpa);
+    defer result.deinit();
+    const call: SubAgent = .{ .prompt = "find it", .title = "Find it" };
+    try call.runWith(tool_set, &result.writer, exe);
+
+    const argv = try tmp.dir.readFileAlloc(io, "argv.txt", gpa, .limited(4096));
+    defer gpa.free(argv);
+    try std.testing.expectEqualStrings(
+        "ask\n--no-agents\n--parent\n01PARENT000000000000000000\n--title\nFind it\n--\nfind it\n",
+        argv,
+    );
+
+    // A continued sub agent is given its session, and no parent: its session already records one.
+    result.clearRetainingCapacity();
+    const again: SubAgent = .{
+        .prompt = "look again",
+        .session = "01K0000000000000000000000",
+        .title = "Find the parser",
+    };
+    try again.runWith(tool_set, &result.writer, exe);
+
+    const combined = try tmp.dir.readFileAlloc(io, "argv.txt", gpa, .limited(4096));
+    defer gpa.free(combined);
+    try std.testing.expectEqualStrings(
+        "ask\n--no-agents\n--session\n01K0000000000000000000000\n--title\nFind the parser\n--\nlook again\n",
+        combined,
     );
 }
 

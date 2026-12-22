@@ -221,6 +221,7 @@ pub const Ask = struct {
     prompt: []const u8,
     title: []const u8,
     session: ?[]const u8 = null,
+    parent: ?[]const u8 = null,
     sub_agents: bool = true,
 };
 
@@ -232,6 +233,10 @@ pub fn ask(billy: *Billy, out: Terminal.Writer, asked: Ask) !void {
         else => |other| return other,
     };
     defer session.deinit();
+
+    if (asked.session == null) { // a named session is one this run was given to continue
+        if (asked.parent) |parent| _ = try session.setParent(parent);
+    }
 
     billy.ensureCatalog();
     var run_options = billy.options();

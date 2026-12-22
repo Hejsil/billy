@@ -46,14 +46,15 @@ const models_about =
 
 const resume_about =
     \\Continue a session: the one named, or with none named the one written to
-    \\most recently in this directory. `billy sessions` lists the sessions, with
-    \\the id each is resumed by.
+    \\most recently in this directory that a sub agent did not start.
+    \\`billy sessions` lists the sessions, with the id each is resumed by.
 ;
 
 const sessions_about =
     \\List the sessions billy has kept, the one written to most recently first,
     \\one to a line: the id to resume it by, and the title it was given. A
-    \\session that has not been named yet is listed by its id alone.
+    \\session that has not been named yet is listed by its id alone. A session
+    \\started by a sub agent is left out.
 ;
 
 const billy_commands =
@@ -78,6 +79,7 @@ const command_options =
 const ask_options =
     \\      --title <title>  the sub agent's title, required
     \\      --session <id>   continue the session with this id
+    \\      --parent <id>    the session that started this one, so it is not listed
     \\      --no-agents      do not offer this run the agent tool
     \\  -h, --help           print this message
 ;
@@ -107,7 +109,7 @@ const root_help: Help = .{
 const resume_help: Help = .{ .invocation = "billy resume [<session>]", .description = resume_about };
 
 const ask_help: Help = .{
-    .invocation = "billy ask <prompt> --title <title> [--session <id>] [--no-agents]",
+    .invocation = "billy ask <prompt> --title <title> [--session <id>] [--parent <id>] [--no-agents]",
     .description = ask_about,
     .options = ask_options,
 };
@@ -166,6 +168,7 @@ const Options = struct {
         prompt: ?[]const u8 = null,
         session: ?[]const u8 = null,
         title: ?[]const u8 = null,
+        parent: ?[]const u8 = null,
         no_agents: bool = false,
         help: bool = false,
     };
@@ -255,6 +258,7 @@ fn answer(init: std.process.Init, out: Terminal.Writer, options: Options) !u8 {
             .prompt = asked.prompt.?,
             .title = asked.title.?,
             .session = asked.session,
+            .parent = asked.parent,
             .sub_agents = !asked.no_agents,
         }),
         .serve => |serve| try billy.serve(serve.host, serve.port),
@@ -346,6 +350,8 @@ fn parseAsk(args: *spaghet.Args) ParseError!Options.Ask {
             asked.session = id;
         if (args.option(&.{"--title"})) |title|
             asked.title = title;
+        if (args.option(&.{"--parent"})) |parent|
+            asked.parent = parent;
         if (args.flag(&.{"--no-agents"}))
             asked.no_agents = true;
         if (asked.prompt == null)
@@ -471,6 +477,22 @@ test "parseArgs reads the ask subcommand on its own" {
     try expectOptions(
         .{ .command = .{ .ask = .{ .prompt = "do the thing", .title = "Fix the parser", .no_agents = true } } },
         try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "--no-agents", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{
+            .prompt = "do the thing",
+            .title = "Fix the parser",
+            .parent = "01PARENT000000000000000000",
+        } } },
+        try parseArgsSlice(&.{ "ask", "--title", "Fix the parser", "--parent", "01PARENT000000000000000000", "do the thing" }),
+    );
+    try expectOptions(
+        .{ .command = .{ .ask = .{
+            .prompt = "do the thing",
+            .title = "Fix the parser",
+            .parent = "01PARENT000000000000000000",
+        } } },
+        try parseArgsSlice(&.{ "ask", "--title=Fix the parser", "--parent=01PARENT000000000000000000", "do the thing" }),
     );
     try expectOptions(
         .{ .command = .{ .ask = .{ .prompt = "--session", .title = "Fix the parser", .no_agents = true } } },

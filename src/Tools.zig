@@ -57,6 +57,8 @@ pub const Settings = struct {
     /// Whether this run offers the agent tool. A sub agent's run withholds it, since the billy
     /// it starts would otherwise be able to start another, and another.
     sub_agents: bool = false,
+    /// The session this run is for, which a sub agent it starts records as its parent.
+    parent_session: ?[]const u8 = null,
 };
 
 /// What a test runs the tools with when it asks nothing particular of them.

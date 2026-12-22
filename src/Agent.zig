@@ -750,6 +750,11 @@ fn runCalls(
         }
     };
 
+    // The session a tool runs for is the parent of any sub agent it starts.
+    const previous_parent = tools.settings.parent_session;
+    tools.settings.parent_session = session.id();
+    defer tools.settings.parent_session = previous_parent;
+
     // Every call is parsed before any of them runs, so the arena the arguments sit in lasts until
     // the batch's results have been shown rather than being reset under a call still using it.
     defer _ = scratch_state.reset(.retain_capacity);
@@ -2271,7 +2276,9 @@ test "a batch of calls runs together and answers in the order it was asked" {
     try session.append(.{ .role = .assistant, .tool_calls = &calls });
 
     var recorder = Recorder{ .gpa = recorder_state.allocator() };
+    tools.settings.parent_session = "keep";
     try runCalls(&tools, recorder.emitter(), &scratch_state, &session, &calls);
+    try std.testing.expectEqualStrings("keep", tools.settings.parent_session.?);
 
     try std.testing.expectEqual(@as(usize, 4), recorder.seen.items.len);
     try std.testing.expectEqualStrings("bash", recorder.seen.items[0].tool_begin);
